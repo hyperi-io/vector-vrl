@@ -139,12 +139,10 @@ impl Function for GetSecret {
         "get_secret"
     }
 
-    fn summary(&self) -> &'static str {
-        "read a secret attached to the event"
-    }
-
-    fn usage(&self) -> &'static str {
-        "Returns the value of the named secret, or null when the event carries\n\
+    fn description(&self) -> &'static str {
+        "read a secret attached to the event\n\
+         \n\
+         Returns the value of the named secret, or null when the event carries\n\
          no secret under that key. Initial secrets are supplied from Python via\n\
          the `secrets` argument to `execute_vrl`."
     }
@@ -218,12 +216,10 @@ impl Function for SetSecret {
         "set_secret"
     }
 
-    fn summary(&self) -> &'static str {
-        "attach a secret to the event"
-    }
-
-    fn usage(&self) -> &'static str {
-        "Sets the named secret on the event, replacing any value already stored\n\
+    fn description(&self) -> &'static str {
+        "attach a secret to the event\n\
+         \n\
+         Sets the named secret on the event, replacing any value already stored\n\
          under that key. Read the result back from Python with\n\
          `execute_vrl_with_secrets`."
     }
@@ -298,12 +294,10 @@ impl Function for RemoveSecret {
         "remove_secret"
     }
 
-    fn summary(&self) -> &'static str {
-        "drop a secret from the event"
-    }
-
-    fn usage(&self) -> &'static str {
-        "Removes the named secret from the event. Removing a key that is not\n\
+    fn description(&self) -> &'static str {
+        "drop a secret from the event\n\
+         \n\
+         Removes the named secret from the event. Removing a key that is not\n\
          set is not an error."
     }
 

@@ -14,7 +14,7 @@ use vrl::compiler::prelude::{Function, NotNan};
 use vrl::compiler::runtime::{Runtime, Terminate};
 use vrl::compiler::state::RuntimeState;
 use vrl::compiler::{Program, TimeZone, compile};
-use vrl::value::Value;
+use vrl::value::{ObjectMap, Value};
 
 use crate::nesting::check_nesting_depth;
 use crate::secrets::EventTarget;
@@ -218,7 +218,7 @@ fn execute_vrl_on_event(program: &Program, event_data: &str, secrets: &SecretMap
                 secrets: secrets.clone(),
             };
         }
-        None => Value::Object(BTreeMap::from([(
+        None => Value::Object(ObjectMap::from([(
             "message".into(),
             Value::from(event_data),
         )])),
@@ -366,7 +366,7 @@ pub(crate) fn json_to_vrl_value(json: JsonValue) -> Result<Value, IntegerOutOfRa
                         ..e
                     }),
                 })
-                .collect::<Result<BTreeMap<_, _>, IntegerOutOfRange>>()?,
+                .collect::<Result<ObjectMap, IntegerOutOfRange>>()?,
         ),
     })
 }

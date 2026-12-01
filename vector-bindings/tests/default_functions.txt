@@ -96,6 +96,7 @@ kebabcase
 keys
 length
 log
+log10
 map_keys
 map_values
 match
@@ -143,6 +144,7 @@ parse_xml
 parse_yaml
 pascalcase
 pop
+pow
 push
 random_bool
 random_bytes

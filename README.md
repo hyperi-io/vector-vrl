@@ -8,6 +8,10 @@ Vector's own VRL compiler and runtime, in your Python process.
 
 Compile, check and run VRL, the language [Vector](https://vector.dev/) transforms events with, from Python. There's no Vector binary to install and nothing to shell out to: the compiler is a Python extension.
 
+![vector-vrl running a transform, catching a broken one, checking a Vector config and enriching from a CSV](https://hyperi.io/wp-content/uploads/capture/vector-vrl.dfece237.gif)
+
+More at <https://hyperi.io/open-source/vector-vrl/>.
+
 ## What it gives you
 
 - `validate_vrl`, which compiles without running, so a broken transform fails your test suite instead of your pipeline.

@@ -103,6 +103,7 @@ jobs:
           fetch-depth: 0 # gitleaks scans history
       - uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
         with:
+          toolchain: 1.100.1
           components: clippy, rustfmt
       # The Rust quality gate runs cargo audit and cargo deny, pinned by hyperi-ci.
       - uses: hyperi-io/hyperi-ci/.github/actions/setup-rust-tools@main
@@ -127,6 +128,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0 # gitleaks scans history
+      # maturin builds vector-bindings here, so it needs the pinned toolchain too.
+      - uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
+        with:
+          toolchain: 1.100.1
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
 
       # The binary-gated integration tests fail under $CI without one. The version is _VECTOR_TAG in tests/conftest.py.

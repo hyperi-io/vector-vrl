@@ -3360,10 +3360,11 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 [[package]]
 name = "vrl"
 version = "0.40.0"
-source = "git+https://github.com/vectordotdev/vrl.git?branch=main#2ab9838ad0ef152b39ca54197042a4e96517fe3e"
+source = "git+https://github.com/vectordotdev/vrl.git?branch=main#9e6a3e7360107657a8ec87af14164c2eccaf3cb7"
 dependencies = [
  "aes",
  "aes-siv",
+ "arrayvec",
  "base16",
  "base62",
  "base64-simd",

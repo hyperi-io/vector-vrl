@@ -45,7 +45,7 @@ jobs:
   plan:
     name: Plan
     if: github.event.pull_request.head.repo.fork != true
-    runs-on: ${{ vars.GH_RUNNER_DEFAULT || 'ubuntu-latest' }}
+    runs-on: ${{ fromJSON(vars.HYPERCI_RUNNERS)[github.event.repository.visibility == 'public' && 'public' || 'private']['linux-x64'].light }}
     # predict-version runs semantic-release, whose git plugin verifies push
     # access on a publish predict.
     permissions:
@@ -77,7 +77,7 @@ jobs:
     if: >-
       (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
       github.event_name == 'pull_request'
-    runs-on: ${{ vars.GH_RUNNER_DEFAULT || 'ubuntu-latest' }}
+    runs-on: ${{ fromJSON(vars.HYPERCI_RUNNERS)[github.event.repository.visibility == 'public' && 'public' || 'private']['linux-x64'].light }}
     # check-commits reads the PR title from the GitHub API.
     permissions:
       contents: read
@@ -96,7 +96,7 @@ jobs:
     name: vector-bindings (quality + test)
     needs: [plan]
     if: needs.plan.outputs.run-checks == 'true'
-    runs-on: ${{ vars.GH_RUNNER_RUST || 'ubuntu-latest' }}
+    runs-on: ${{ fromJSON(vars.HYPERCI_RUNNERS)[github.event.repository.visibility == 'public' && 'public' || 'private']['linux-x64'].medium }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -123,7 +123,7 @@ jobs:
     name: vector-vrl + build/ (quality + test)
     needs: [plan]
     if: needs.plan.outputs.run-checks == 'true'
-    runs-on: ${{ vars.GH_RUNNER_PYTHON || 'ubuntu-latest' }}
+    runs-on: ${{ fromJSON(vars.HYPERCI_RUNNERS)[github.event.repository.visibility == 'public' && 'public' || 'private']['linux-x64'].small }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -165,7 +165,7 @@ jobs:
         include:
           # maturin-action builds in a manylinux container, which gives the manylinux tag PyPI accepts.
           - name: linux-x86_64
-            os: ubuntu-latest
+            os: ${{ fromJSON(vars.HYPERCI_RUNNERS)[github.event.repository.visibility == 'public' && 'public' || 'private']['linux-x64'].light }}
             target: x86_64-unknown-linux-gnu
           # Native arm64 runner - no QEMU, the manylinux container runs natively.
           - name: linux-aarch64
@@ -173,11 +173,11 @@ jobs:
             target: aarch64-unknown-linux-gnu
           # One wheel per Mac architecture, both from the arm64 runner: abi3 links no libpython, so it cross-compiles.
           - name: macos-arm64
-            os: macos-latest
+            os: ${{ fromJSON(vars.HYPERCI_RUNNERS)[github.event.repository.visibility == 'public' && 'public' || 'private']['macos-arm64'].light }}
             target: aarch64-apple-darwin
           # Cross-built, so the smoke check can't install it on this runner.
           - name: macos-x86_64
-            os: macos-latest
+            os: ${{ fromJSON(vars.HYPERCI_RUNNERS)[github.event.repository.visibility == 'public' && 'public' || 'private']['macos-arm64'].light }}
             target: x86_64-apple-darwin
             cross: true
     runs-on: ${{ matrix.os }}
@@ -225,7 +225,7 @@ jobs:
     name: Tag & Release
     needs: [plan, build-wheels]
     if: needs.plan.outputs.will-release == 'true'
-    runs-on: ${{ vars.GH_RUNNER_PUBLISH || 'ubuntu-latest' }}
+    runs-on: ${{ fromJSON(vars.HYPERCI_RUNNERS)[github.event.repository.visibility == 'public' && 'public' || 'private']['linux-x64'].light }}
     environment: pypi-publish
     permissions:
       contents: write # semantic-release tag + release-commit

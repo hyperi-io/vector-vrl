@@ -8,24 +8,24 @@ check: quality test
 quality: quality-rust quality-python quality-docs
 
 quality-rust:
-	uv run --directory vector-bindings --with hyperi-ci hyperi-ci run quality -C .
+	uvx --python 3.15 --from 'hyperi-ci>=2.17.14' hyperi-ci run quality -C vector-bindings
 
 quality-python:
-	uv run --directory vector-vrl --with hyperi-ci hyperi-ci run quality -C .
-	uv run --directory build --with hyperi-ci hyperi-ci run quality -C .
+	uvx --python 3.15 --from 'hyperi-ci>=2.17.14' hyperi-ci run quality -C vector-vrl
+	uvx --python 3.15 --from 'hyperi-ci>=2.17.14' hyperi-ci run quality -C build
 
 # Root docs/, README and CONTRIBUTING sit outside every component, and lint-docs reads .hyperi-ci.yaml from the directory it lints.
 quality-docs:
-	uv run --with hyperi-ci hyperi-ci lint-docs .
+	uvx --python 3.15 --from 'hyperi-ci>=2.17.14' hyperi-ci lint-docs .
 
 test: test-rust test-python
 
 test-rust:
-	uv run --directory vector-bindings --with hyperi-ci hyperi-ci run test -C .
+	uvx --python 3.15 --from 'hyperi-ci>=2.17.14' hyperi-ci run test -C vector-bindings
 
 test-python:
-	uv run --directory vector-vrl --with hyperi-ci hyperi-ci run test -C .
-	uv run --directory build --with hyperi-ci hyperi-ci run test -C .
+	uvx --python 3.15 --from 'hyperi-ci>=2.17.14' hyperi-ci run test -C vector-vrl
+	uvx --python 3.15 --from 'hyperi-ci>=2.17.14' hyperi-ci run test -C build
 
 build:
-	uv run --directory vector-vrl --with hyperi-ci hyperi-ci run build -C .
+	uvx --python 3.15 --from 'hyperi-ci>=2.17.14' hyperi-ci run build -C vector-vrl

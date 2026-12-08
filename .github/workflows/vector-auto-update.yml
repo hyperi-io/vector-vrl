@@ -54,8 +54,8 @@ jobs:
       contents: write # push the vector-bump branch
       pull-requests: write # open the PR
     env:
-      # hyperi-ci needs Python 3.14, so uv must not fall back to the runner's interpreter.
-      UV_PYTHON: "3.14"
+      # hyperi-ci needs Python 3.15, so uv must not fall back to the runner's interpreter.
+      UV_PYTHON: "3.15"
     steps:
       # make check runs the bumped binary and the build tooling, so the push token stays out of .git/config.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

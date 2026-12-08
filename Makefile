@@ -1,5 +1,4 @@
-# The targets and why they wrap uv run: CONTRIBUTING.md, Context.
-# hyperi-ci runs as its own tool on its own Python floor, never inside a component's env, which would pin an older release.
+# The targets and why hyperi-ci runs as its own tool: CONTRIBUTING.md.
 # Each target enters the component first, so -C is `.`, never the directory again.
 
 HYPERCI ?= uvx --python 3.15 --refresh hyperi-ci

@@ -218,9 +218,10 @@ class TestGilRelease:
         "make_call",
         [
             pytest.param(
+                # The program grows with size, not the event count, so a fast runner stays under the event cap.
                 lambda size: (
                     lambda: get_vrl_performance(
-                        ".y = 1", ['{"a":1}'], iterations=size * 500
+                        _chain(size), ['{"a":1}'], iterations=200
                     )
                 ),
                 id="get_vrl_performance",

@@ -118,6 +118,7 @@ parse_cbor
 parse_cef
 parse_common_log
 parse_csv
+parse_ddtags
 parse_duration
 parse_float
 parse_glog

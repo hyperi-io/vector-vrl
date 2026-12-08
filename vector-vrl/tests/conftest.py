@@ -20,10 +20,10 @@ from pathlib import Path
 import pytest
 
 # renovate: datasource=docker depName=timberio/vector
-_VECTOR_TAG = "0.62.0-debian"
+_VECTOR_TAG = "0.63.0-debian"
 # The multi-arch index digest of _VECTOR_TAG. build/vector_pin.py update rewrites both.
 _VECTOR_DIGEST = (
-    "sha256:6266b1d35c844918ff1c48ea2ec4f57c2b0664c46f3e17fc2418d5dda1692068"
+    "sha256:66a72f7c2ba5e0a8a188cf8d5ea50eb7f9802b24150190fed33e577eb60bba54"
 )
 _DEFAULT_IMAGE = f"timberio/vector:{_VECTOR_TAG}@{_VECTOR_DIGEST}"
 

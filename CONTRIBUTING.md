@@ -67,7 +67,7 @@ make test       # tests
 make build      # the vector-vrl wheel
 ```
 
-The narrower targets are `quality-rust`, `quality-python`, `test-rust` and `test-python`. Each wraps `uv run --directory <component> --with hyperi-ci hyperi-ci run <stage> -C .`, since hyperi-ci has no multi-component repo model. `.github/workflows/ci.yml` calls the same targets, one job per language, rather than hyperi-ci's reusable workflow, which assumes the checkout root is the project and has no wheel matrix.
+The narrower targets are `quality-rust`, `quality-python`, `test-rust` and `test-python`. Each runs `cd <component> && uvx --python 3.15 hyperi-ci run <stage> -C .`, since hyperi-ci has no multi-component repo model. hyperi-ci runs as its own tool, because inside a component's env uv resolves the newest release that env's Python allows, which can be months old. `.github/workflows/ci.yml` calls the same targets, one job per language, rather than hyperi-ci's reusable workflow, which assumes the checkout root is the project and has no wheel matrix.
 
 A local passing run can mislead three ways, all silent:
 

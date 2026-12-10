@@ -45,7 +45,7 @@ jobs:
   plan:
     name: Plan
     if: github.event.pull_request.head.repo.fork != true
-    runs-on: ${{ vars.GH_RUNNER_DEFAULT || 'ubuntu-latest' }}
+    runs-on: ${{ fromJSON(vars.HYPERCI_RUNNERS)[github.event.repository.visibility == 'public' && 'public' || 'private']['linux-x64'].light }}
     # predict-version runs semantic-release, whose git plugin verifies push
     # access on a publish predict.
     permissions:
@@ -77,7 +77,7 @@ jobs:
     if: >-
       (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
       github.event_name == 'pull_request'
-    runs-on: ${{ vars.GH_RUNNER_DEFAULT || 'ubuntu-latest' }}
+    runs-on: ${{ fromJSON(vars.HYPERCI_RUNNERS)[github.event.repository.visibility == 'public' && 'public' || 'private']['linux-x64'].light }}
     # check-commits reads the PR title from the GitHub API.
     permissions:
       contents: read
@@ -86,7 +86,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+      # HYPERCI_INSTALL runs uvx --no-cache, so a hosted runner's default cache would fail its post step on a miss.
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: false
       - name: Validate commit messages
         env:
           GH_TOKEN: ${{ github.token }}
@@ -96,7 +99,7 @@ jobs:
     name: vector-bindings (quality + test)
     needs: [plan]
     if: needs.plan.outputs.run-checks == 'true'
-    runs-on: ${{ vars.GH_RUNNER_RUST || 'ubuntu-latest' }}
+    runs-on: ${{ fromJSON(vars.HYPERCI_RUNNERS)[github.event.repository.visibility == 'public' && 'public' || 'private']['linux-x64'].medium }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -123,7 +126,7 @@ jobs:
     name: vector-vrl + build/ (quality + test)
     needs: [plan]
     if: needs.plan.outputs.run-checks == 'true'
-    runs-on: ${{ vars.GH_RUNNER_PYTHON || 'ubuntu-latest' }}
+    runs-on: ${{ fromJSON(vars.HYPERCI_RUNNERS)[github.event.repository.visibility == 'public' && 'public' || 'private']['linux-x64'].medium }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -186,10 +189,10 @@ jobs:
         with:
           ref: ${{ inputs.tag || github.ref }}
 
-      # Both Mac legs run on the arm64 runner, so without a suffix they derive one cache key and race to save it.
+      # The only uv call, the release stamp, runs with --no-cache, so a hosted runner's default cache would fail its post step on a miss.
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
-          cache-suffix: ${{ matrix.name }}
+          enable-cache: false
 
       - name: Stamp the predicted version
         # `vector_vrl.__version__` reads the package metadata, so the wheel carries the version about to be tagged.
@@ -225,7 +228,7 @@ jobs:
     name: Tag & Release
     needs: [plan, build-wheels]
     if: needs.plan.outputs.will-release == 'true'
-    runs-on: ${{ vars.GH_RUNNER_PUBLISH || 'ubuntu-latest' }}
+    runs-on: ${{ fromJSON(vars.HYPERCI_RUNNERS)[github.event.repository.visibility == 'public' && 'public' || 'private']['linux-x64'].light }}
     environment: pypi-publish
     permissions:
       contents: write # semantic-release tag + release-commit
@@ -270,7 +273,10 @@ jobs:
             echo "::warning::GH_APP_PRIVATE_KEY is not visible to this repo - tagging as github-actions. Required status checks cannot be bypassed, and the release push will trigger no workflows."
           fi
 
+      # Every uv call in this job is HYPERCI_INSTALL with --no-cache, so the default cache would fail its post step on a miss.
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: false
 
       - name: Setup semantic-release (shared toolchain)
         if: ${{ github.event_name == 'push' || (inputs.from-head == 'true' && inputs.bump == 'auto') }}

@@ -93,6 +93,7 @@ jobs:
       - name: Validate commit messages
         env:
           GH_TOKEN: ${{ github.token }}
+          HYPERCI_BLOCKED_WORDS: ${{ secrets.HYPERCI_BLOCKED_WORDS }}
         run: ${{ env.HYPERCI_INSTALL }} check-commits
 
   quality-test-rust:

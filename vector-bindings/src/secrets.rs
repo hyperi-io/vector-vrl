@@ -184,7 +184,7 @@ impl Function for GetSecret {
         arguments: ArgumentList,
     ) -> Compiled {
         let key = arguments.required("key");
-        Ok(GetSecretFn { key }.as_expr())
+        Ok(GetSecretFn { key }.into())
     }
 }
 
@@ -261,7 +261,7 @@ impl Function for SetSecret {
     ) -> Compiled {
         let key = arguments.required("key");
         let secret = arguments.required("secret");
-        Ok(SetSecretFn { key, secret }.as_expr())
+        Ok(SetSecretFn { key, secret }.into())
     }
 }
 
@@ -338,7 +338,7 @@ impl Function for RemoveSecret {
         arguments: ArgumentList,
     ) -> Compiled {
         let key = arguments.required("key");
-        Ok(RemoveSecretFn { key }.as_expr())
+        Ok(RemoveSecretFn { key }.into())
     }
 }
 

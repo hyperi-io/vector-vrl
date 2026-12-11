@@ -661,7 +661,7 @@ impl Function for GetEnrichmentTableRecord {
             select: args.select,
             case_sensitive: args.case_sensitive,
         }
-        .as_expr())
+        .into())
     }
 }
 
@@ -764,7 +764,7 @@ impl Function for FindEnrichmentTableRecords {
             select: args.select,
             case_sensitive: args.case_sensitive,
         }
-        .as_expr())
+        .into())
     }
 }
 

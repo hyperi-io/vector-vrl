@@ -76,7 +76,7 @@ git config core.hooksPath vector-vrl/.githooks   # or vector-bindings/, build/
 
 To publish `vector-vrl` to PyPI, push to `main` with a `Release: true` trailer on the HEAD commit, or run the workflow by hand through `workflow_dispatch`. The `plan` job in `.github/workflows/ci.yml` reads the trailer and gates the `tag-and-release` job on it. Every other push runs quality and test and stops there. Version, CHANGELOG.md and git tags are semantic-release's, never hand-set.
 
-## Tests
+## Test harness
 
 No mocks. Tests run against the compiled bindings or a `vector` subprocess, never a stub. For bindings coverage, the model to copy is `vector-vrl/tests/unit/test_vector_class.py`, which asserts observed behaviour through the compiled extension. [vector-vrl/tests/README.md](vector-vrl/tests/README.md) maps the suite.
 

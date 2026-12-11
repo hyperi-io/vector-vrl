@@ -2,6 +2,8 @@
 
 This guide covers this repository, which is licensed Apache-2.0 or MIT as its LICENSE file says.
 
+One repo, three components that build separately. Read [docs/architecture.md](docs/architecture.md) before you start: no single venv or `pip install -e .` covers the tree, and that's what catches people out.
+
 ## Issues
 
 - Pick the form that fits: bug report, feature request or task. A maintainer triages it, so leave labels alone.

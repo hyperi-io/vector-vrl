@@ -24,7 +24,7 @@ use crate::secrets::EventTarget;
 type SecretMap = BTreeMap<String, String>;
 
 /// VRL execution result with error details
-#[pyclass(skip_from_py_object)]
+#[pyclass]
 #[derive(Clone, Debug)]
 struct VrlResult {
     #[pyo3(get)]

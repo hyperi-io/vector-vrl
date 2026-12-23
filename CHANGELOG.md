@@ -3,6 +3,24 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [1.0.17](https://github.com/hyperi-io/vector-vrl/compare/v1.0.16...v1.0.17) (2026-12-23)
+
+### Bug Fixes
+
+* **ci:** clear the commit-msg hook and blocked-words CI warnings ([3084809](https://github.com/hyperi-io/vector-vrl/commit/3084809b41a64a0deb7d1255391ef7e7329da28f))
+* **ci:** pick runners by visibility and drop the unused uv cache ([512e4fa](https://github.com/hyperi-io/vector-vrl/commit/512e4fa5200e93b7642c9acd1125600635d12f38))
+* **ci:** pin the Rust toolchain to 1.100.1 ([f19e638](https://github.com/hyperi-io/vector-vrl/commit/f19e63867f97ad32ceffc9b39a1e7f1f84e57cc1))
+* **ci:** run hyperi-ci on Python 3.15 ([72ff516](https://github.com/hyperi-io/vector-vrl/commit/72ff5168b9d4523bca6c04f5fecc6269a51e2937))
+* **deps:** bump maxminddb from 0.32.0 to 0.34.0 in /vector-bindings ([cd2c2d4](https://github.com/hyperi-io/vector-vrl/commit/cd2c2d4f2941cac688253f861657fd17cfcef4f3))
+* **deps:** bump pyo3 from 0.29.3 to 0.30.1 in /vector-bindings ([0a23b90](https://github.com/hyperi-io/vector-vrl/commit/0a23b905c819485b64ce84e36c7c2ad10b9fa124))
+* **deps:** bump vrl from `e1d7a78` to `fef9da4` in /vector-bindings ([d8356b4](https://github.com/hyperi-io/vector-vrl/commit/d8356b4d06b6dfda80927276f99f8796afc3466e))
+* **deps:** move serde to 1.0.230 ([bc918cc](https://github.com/hyperi-io/vector-vrl/commit/bc918cca98bd02a6750f61d6b75dde66cd99687b))
+* **deps:** move serde_json to 1.0.157 for RUSTSEC-2026-0649/0650 ([ec74f02](https://github.com/hyperi-io/vector-vrl/commit/ec74f02afa3b5c94e6672b3e2e72943a87d7cbb7)), closes [#90](https://github.com/hyperi-io/vector-vrl/issues/90)
+* **deps:** move vrl to 4c91f18 ([0381144](https://github.com/hyperi-io/vector-vrl/commit/03811444737575754caba909ec3872d8adef78b9)), closes [#97](https://github.com/hyperi-io/vector-vrl/issues/97)
+* **deps:** take vrl 9e6a3e7 and add one function, parse_ddtags ([9e16a9b](https://github.com/hyperi-io/vector-vrl/commit/9e16a9be53ee7da6a63cd543e3f450316fdd3102))
+* **deps:** test against Vector 0.63.0 ([ba113c7](https://github.com/hyperi-io/vector-vrl/commit/ba113c7b1b61938f2a7381d37bcfdcd5d88d14e8))
+* **deps:** use .into() for vrl function expressions ([e049811](https://github.com/hyperi-io/vector-vrl/commit/e049811c5ef68f1f6bedf6cc9ca72b6454b1a99e))
+
 ## [1.0.16](https://github.com/hyperi-io/vector-vrl/compare/v1.0.15...v1.0.16) (2026-11-27)
 
 ### Bug Fixes

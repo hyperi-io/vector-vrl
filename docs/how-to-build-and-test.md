@@ -46,7 +46,7 @@ PYTHONPATH=src uv run --with pytest --with pytest-asyncio --with pyyaml pytest t
 
 `tests/unit/test_vector_class.py` and `tests/unit/test_native_vrl_simple.py` describe the working API surface, with no subprocess anywhere in them. To know what the bindings do rather than what a doc claims, read those two files. [vector-vrl/tests/README.md](../vector-vrl/tests/README.md) maps the rest of the suite.
 
-Tests needing the compiled extension skip cleanly when it's absent (`pytest.importorskip`), so a missing `.so` costs you those tests, not the run. Markers are declared in `pyproject.toml`: `integration`, `e2e`, `slow`, `smoke`. Deselect the slow ones with `-m "not slow"`.
+Tests needing the compiled extension skip when it's absent (`require_bindings` in `tests/bindings.py`), so a missing `.so` costs you those tests, not the run. Under `$CI` they fail. Markers are declared in `pyproject.toml`: `integration`, `e2e`, `slow`, `smoke`. Deselect the slow ones with `-m "not slow"`.
 
 `vector-bindings` needs no Vector checkout to build or test ([architecture](architecture.md)). The [build orchestrator](how-to-run-the-build-orchestrator.md) is the one thing here that compiles Vector itself.
 

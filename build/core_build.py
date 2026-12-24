@@ -17,7 +17,7 @@ _VERIFY_SCRIPT = (
     "from vector_vrl import execute_vrl, get_bindings_info\n"
     "info = get_bindings_info()\n"
     "assert info['bundled'], info\n"
-    "assert execute_vrl('.ok = true', ['{}']) == [{'ok': True}]\n"
+    "assert execute_vrl('.ok = true', ['{}'])[0].events == [{'ok': True}]\n"
 )
 
 

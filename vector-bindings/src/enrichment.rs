@@ -801,7 +801,7 @@ impl FunctionExpression for FindEnrichmentTableRecordsFn {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{compile_vrl_program, execute_vrl_on_event, vrl_value_to_json};
+    use crate::{compile_vrl_program, execute_vrl_on_event, only, vrl_value_to_json};
     use std::sync::Mutex;
 
     /// The registry is process-global, so the enrichment tests take turns.
@@ -849,7 +849,7 @@ mod tests {
         let program = compile_vrl_program(vrl)?;
         execute_vrl_on_event(&program, r#"{"message":"seed"}"#, &BTreeMap::new())
             .result
-            .map(vrl_value_to_json)
+            .map(|events| vrl_value_to_json(only(events)))
     }
 
     #[test]

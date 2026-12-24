@@ -25,6 +25,18 @@ from vector_vrl._bindings import execute_vrl, get_vrl_performance, validate_vrl
 HAS_BINDINGS = True
 
 
+def one_event_each(vrl_code: str, logs: list[str]) -> list[dict]:
+    """The event each input came out as, failing on any input that is not ok."""
+    results = execute_vrl(vrl_code, logs)
+    failed = [result.error for result in results if not result.ok]
+    assert not failed, failed
+    events = []
+    for result in results:
+        (event,) = result.events
+        events.append(event)
+    return events
+
+
 def test_basic_execution():
     """Test basic VRL execution"""
     print("\n" + "=" * 60)
@@ -49,7 +61,7 @@ def test_basic_execution():
         print(f"  {i}. {event}")
 
     # Execute natively (in-memory, no subprocess)
-    results = execute_vrl(vrl_code, events)
+    results = one_event_each(vrl_code, events)
 
     print(f"\nOutput events: {len(results)}")
     for i, result in enumerate(results, 1):
@@ -144,7 +156,7 @@ def test_edge_cases():
         json.dumps({"message": "Unicode: ❤️ 😀"}),
         json.dumps({"message": "Quotes: \"test\" 'test'"}),
     ]
-    results = execute_vrl(vrl_code, events)
+    results = one_event_each(vrl_code, events)
     assert len(results) == 2, "Should handle special characters"
     print("Special characters handled correctly")
 
@@ -156,7 +168,7 @@ def test_edge_cases():
     .length = length!(.text)
     """
     events = ['{"text": "Hello World"}']
-    results = execute_vrl(vrl_code, events)
+    results = one_event_each(vrl_code, events)
     assert results[0]["uppercase"] == "HELLO WORLD"
     assert results[0]["lowercase"] == "hello world"
     assert results[0]["length"] == 11
@@ -180,7 +192,7 @@ def test_error_handling():
     events = ['{"level": "info"}']
 
     print(f"VRL with infallible operator: {vrl_code.strip()}")
-    results = execute_vrl(vrl_code, events)
+    results = one_event_each(vrl_code, events)
     assert len(results) == 1
     print("Infallible operations work correctly")
 

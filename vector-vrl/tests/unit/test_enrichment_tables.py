@@ -60,7 +60,7 @@ def test_the_diagnostic_names_the_registered_tables(users_csv: Path):
 
 def test_get_returns_the_row(users_csv: Path):
     register_enrichment_table("users", "file", str(users_csv))
-    out = execute_vrl(GET, SEED)[0]
+    out = execute_vrl(GET, SEED)[0].events[0]
     assert out["name"] == "Fred"
     assert out["team"] == "blue"
 
@@ -68,7 +68,7 @@ def test_get_returns_the_row(users_csv: Path):
 def test_get_errors_on_a_miss(users_csv: Path):
     register_enrichment_table("users", "file", str(users_csv))
     out = execute_vrl('. = get_enrichment_table_record!("users", {"id":"99"})', SEED)[0]
-    assert "No rows found" in out["error"]
+    assert "No rows found" in (out.error or "")
 
 
 def test_get_errors_when_several_rows_match(users_csv: Path):
@@ -76,12 +76,12 @@ def test_get_errors_when_several_rows_match(users_csv: Path):
     out = execute_vrl(
         '. = get_enrichment_table_record!("users", {"team":"red"})', SEED
     )[0]
-    assert "More than one row found" in out["error"]
+    assert "More than one row found" in (out.error or "")
 
 
 def test_find_returns_every_match(users_csv: Path):
     register_enrichment_table("users", "file", str(users_csv))
-    out = execute_vrl(FIND, SEED)[0]
+    out = execute_vrl(FIND, SEED)[0].events[0]
     # Nested values come back as JSON text, as the Python API reference documents.
     assert out["rows"].count('"name"') == 2
     assert "Bob" in out["rows"]
@@ -92,7 +92,7 @@ def test_a_tsv_loads_with_an_explicit_delimiter(tmp_path: Path):
     path = tmp_path / "users.tsv"
     path.write_text(USERS.replace(",", "\t"), encoding="utf-8")
     register_enrichment_table("users", "file", str(path), delimiter="\t")
-    assert execute_vrl(GET, SEED)[0]["name"] == "Fred"
+    assert execute_vrl(GET, SEED)[0].events[0]["name"] == "Fred"
 
 
 def test_listing_reports_the_registered_tables(users_csv: Path):

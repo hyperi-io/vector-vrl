@@ -26,6 +26,18 @@ except ImportError as e:
     HAS_VRL_BINDINGS = False
 
 
+def one_event_each(vrl_code: str, logs: list[str]) -> list[dict]:
+    """The event each input came out as, failing on any input that is not ok."""
+    results = execute_vrl(vrl_code, logs)
+    failed = [result.error for result in results if not result.ok]
+    assert not failed, failed
+    events = []
+    for result in results:
+        (event,) = result.events
+        events.append(event)
+    return events
+
+
 class TestVRLInMemory(unittest.TestCase):
     """Test real in-memory VRL execution using Rust bindings"""
 
@@ -55,7 +67,7 @@ class TestVRLInMemory(unittest.TestCase):
         ]
 
         # Execute in-memory (no subprocess)
-        results = execute_vrl(vrl_code, test_logs)
+        results = one_event_each(vrl_code, test_logs)
 
         self.assertEqual(len(results), 2)
 
@@ -85,7 +97,7 @@ class TestVRLInMemory(unittest.TestCase):
         wrapped_logs = [json.dumps({"raw_log": log}) for log in test_logs]
 
         # Execute in-memory
-        results = execute_vrl(vrl_code, wrapped_logs)
+        results = one_event_each(vrl_code, wrapped_logs)
 
         # Validate parsing occurred
         self.assertEqual(len(results), 2)
@@ -120,7 +132,7 @@ class TestVRLInMemory(unittest.TestCase):
         ]
 
         # Execute in-memory
-        results = execute_vrl(vrl_code, test_logs)
+        results = one_event_each(vrl_code, test_logs)
 
         # Validate security checks
         self.assertEqual(len(results), 3)
@@ -155,18 +167,14 @@ class TestVRLInMemory(unittest.TestCase):
         ]
 
         # Execute in-memory
-        results = execute_vrl(vrl_code, test_logs)
+        results = one_event_each(vrl_code, test_logs)
 
         # Validate error handling
         self.assertEqual(len(results), 4)
 
-        # All events should be processed (error handling should gracefully handle errors)
+        # The program captures its own errors, so every event carries its report.
         for result in results:
-            self.assertIsInstance(result, dict)
-            # Should have error_handling metadata
-            self.assertTrue(
-                "error_handling" in result or "error" in result or "level" in result
-            )
+            self.assertIn("error_handling", result)
 
     def test_data_enrichment_in_memory(self):
         """Test data enrichment VRL executes in-memory"""
@@ -179,7 +187,7 @@ class TestVRLInMemory(unittest.TestCase):
         ]
 
         # Execute in-memory
-        results = execute_vrl(vrl_code, test_logs)
+        results = one_event_each(vrl_code, test_logs)
 
         self.assertEqual(len(results), 2)
 
@@ -249,7 +257,7 @@ class TestVRLInMemory(unittest.TestCase):
         ]
 
         # Execute in-memory
-        results = execute_vrl(vrl_code, test_logs)
+        results = one_event_each(vrl_code, test_logs)
 
         # Validate routing logic
         self.assertEqual(len(results), 3)
@@ -271,7 +279,7 @@ class TestVRLInMemory(unittest.TestCase):
         ]
 
         # Execute in-memory
-        results = execute_vrl(vrl_code, test_logs)
+        results = one_event_each(vrl_code, test_logs)
 
         # Validate metrics extraction
         self.assertEqual(len(results), 2)
@@ -291,7 +299,7 @@ class TestVRLInMemory(unittest.TestCase):
         ]
 
         # Execute in-memory
-        results = execute_vrl(vrl_code, test_logs)
+        results = one_event_each(vrl_code, test_logs)
 
         # Validate execution (features might not all be supported)
         self.assertGreater(len(results), 0)
@@ -323,7 +331,7 @@ class TestVRLEdgeCasesInMemory(unittest.TestCase):
         ]
 
         # Should handle gracefully (either parse as plain text or error)
-        results = execute_vrl(vrl_code, test_logs)
+        results = one_event_each(vrl_code, test_logs)
         self.assertEqual(len(results), 2)
 
     def test_large_payload(self):
@@ -336,7 +344,7 @@ class TestVRLEdgeCasesInMemory(unittest.TestCase):
         large_message = "x" * 10000
         test_logs = [json.dumps({"message": large_message})]
 
-        results = execute_vrl(vrl_code, test_logs)
+        results = one_event_each(vrl_code, test_logs)
         self.assertEqual(len(results), 1)
         if "size" in results[0]:
             self.assertEqual(results[0]["size"], 10000)
@@ -351,7 +359,7 @@ class TestVRLEdgeCasesInMemory(unittest.TestCase):
             json.dumps({"message": "Newlines:\nand\ttabs"}),
         ]
 
-        results = execute_vrl(vrl_code, test_logs)
+        results = one_event_each(vrl_code, test_logs)
         self.assertEqual(len(results), 3)
 
 

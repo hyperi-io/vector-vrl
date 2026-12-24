@@ -15,8 +15,6 @@ subprocess Vector, no docker, no stubs. Two groups:
   error instead of overflowing the parser stack and killing the process.
 """
 
-from __future__ import annotations
-
 import json
 import os
 import subprocess
@@ -145,11 +143,10 @@ class TestVectorPipeline:
         ]
         vrl = '.level = upcase!(.level)\n.stage = "processed"\n.len = length!(.message)'
 
-        events = pipeline.process_logs(logs, vrl)
+        results = pipeline.process_logs(logs, vrl)
 
-        assert len(events) == len(logs)
-        # The event's fields come back flattened into the dict, the same as
-        # execute_vrl - no "result" JSON string, no "success" wrapper key.
+        assert [result.ok for result in results] == [True] * len(logs)
+        events = [event for result in results for event in result.events]
         assert [event["level"] for event in events] == ["INFO", "ERROR", "DEBUG"]
         assert [event["stage"] for event in events] == ["processed"] * 3
         assert [event["len"] for event in events] == [10, 11, 9]
@@ -157,7 +154,7 @@ class TestVectorPipeline:
         assert events[0]["message"] == "user login"
 
     def test_process_logs_matches_execute_vrl_shape(self):
-        """The two entry points return the same dict for the same event.
+        """The two entry points return the same result for the same event.
 
         Both run the same VRL runtime, so a caller must not have to care
         which one produced the result (issue #18).
@@ -185,14 +182,12 @@ class TestVectorPipeline:
 
         results = pipeline.process_logs(logs, ".parsed = parse_json!(.message)")
 
-        assert len(results) == 2
-        # Failure is signalled the execute_vrl way: an "error" key replaces
-        # the event's fields entirely.
-        assert "error" not in results[0]
-        assert results[0]["message"] == '{"ok":true}'
-        assert "parse_json" in results[1]["error"]
-        assert results[1]["original"] == logs[1]
-        assert "parsed" not in results[1]
+        good, bad = results
+        assert (good.ok, good.error, good.original) == (True, None, None)
+        assert good.events[0]["message"] == '{"ok":true}'
+        assert (bad.ok, bad.events) == (False, [])
+        assert "parse_json" in (bad.error or "")
+        assert bad.original == logs[1]
 
     def test_process_logs_empty_batch_returns_empty(self):
         assert self._initialized().process_logs([], ".x = 1") == []
@@ -206,13 +201,17 @@ class TestVectorPipeline:
         stats = Vector({}).get_stats()
 
         assert {
+            "inputs",
             "events_processed",
+            "events_emitted",
             "bytes_processed",
             "errors",
             "uptime_seconds",
         } <= set(stats)
         assert all(isinstance(value, int | float) for value in stats.values())
+        assert stats["inputs"] == 0
         assert stats["events_processed"] == 0
+        assert stats["events_emitted"] == 0
         assert stats["bytes_processed"] == 0
         assert stats["errors"] == 0
         # Never initialized, so the uptime clock has not started.
@@ -278,6 +277,7 @@ class TestVectorPipeline:
 
         stats = pipeline.get_stats()
         assert stats["events_processed"] == 0
+        assert stats["events_emitted"] == 0
         assert stats["bytes_processed"] == 0
         assert stats["errors"] == 0
 
@@ -321,13 +321,13 @@ class TestVrlSandbox:
         Without this the sandbox assertions above would still pass if VRL
         compilation broke outright.
         """
-        results = execute_vrl(
+        (result,) = execute_vrl(
             '.parsed = parse_json!(.message)\n.upper = upcase!("ok")\n.at = now()',
             [json.dumps({"message": '{"k":"v"}'})],
         )
-        assert len(results) == 1
-        assert results[0]["upper"] == "OK"
-        assert "at" in results[0]
+        (event,) = result.events
+        assert event["upper"] == "OK"
+        assert "at" in event
 
 
 class TestVrlNestingDepth:

@@ -4,7 +4,7 @@ mod secrets;
 
 use pyo3::IntoPyObjectExt;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyDictMethods};
+use pyo3::types::{PyDict, PyDictMethods, PyList};
 use serde_json::Value as JsonValue;
 use std::collections::BTreeMap;
 use std::num::Saturating;
@@ -44,6 +44,104 @@ impl VrlResult {
             "VrlResult(success={}, output={:?}, error={:?})",
             self.success, self.output, self.error
         )
+    }
+}
+
+/// `EventResult`'s constructor arguments, in order.
+type EventResultArgs = (
+    bool,
+    Py<PyList>,
+    Option<String>,
+    Option<String>,
+    Option<SecretMap>,
+);
+
+/// What one input event came out as.
+///
+/// The status sits beside the events, never among their fields, so an event may
+/// hold an `error` or `ok` field of its own.
+#[pyclass(frozen, module = "vector_vrl._bindings.vector_bindings")]
+#[derive(Debug)]
+struct EventResult {
+    #[pyo3(get)]
+    ok: bool,
+    events: Py<PyList>,
+    #[pyo3(get)]
+    error: Option<String>,
+    #[pyo3(get)]
+    original: Option<String>,
+    #[pyo3(get)]
+    secrets: Option<SecretMap>,
+}
+
+#[pymethods]
+impl EventResult {
+    #[new]
+    #[pyo3(signature = (ok, events, error=None, original=None, secrets=None))]
+    fn new(
+        ok: bool,
+        events: Py<PyList>,
+        error: Option<String>,
+        original: Option<String>,
+        secrets: Option<SecretMap>,
+    ) -> Self {
+        EventResult {
+            ok,
+            events,
+            error,
+            original,
+            secrets,
+        }
+    }
+
+    // A getter method, because `#[pyo3(get)]` on a `Py` field makes a member
+    // descriptor where the other attributes are getset descriptors.
+    #[getter]
+    fn events(&self, py: Python<'_>) -> Py<PyList> {
+        self.events.clone_ref(py)
+    }
+
+    /// The constructor's arguments, which is what pickle rebuilds a result from.
+    fn __getnewargs__(&self, py: Python<'_>) -> EventResultArgs {
+        (
+            self.ok,
+            self.events.clone_ref(py),
+            self.error.clone(),
+            self.original.clone(),
+            self.secrets.clone(),
+        )
+    }
+
+    fn __eq__(&self, py: Python<'_>, other: &Bound<'_, Self>) -> PyResult<bool> {
+        let other = other.get();
+        Ok(self.ok == other.ok
+            && self.error == other.error
+            && self.original == other.original
+            && self.secrets == other.secrets
+            && self.events.bind(py).eq(other.events.bind(py))?)
+    }
+
+    /// Names the secrets and hides their values, because a repr ends up in logs.
+    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
+        let mut text = format!(
+            "EventResult(ok={}, events={}, error={}, original={}",
+            if self.ok { "True" } else { "False" },
+            self.events.bind(py).repr()?,
+            self.error.as_deref().into_bound_py_any(py)?.repr()?,
+            self.original.as_deref().into_bound_py_any(py)?.repr()?,
+        );
+        if let Some(secrets) = &self.secrets {
+            let hidden: BTreeMap<&str, &str> = secrets
+                .keys()
+                .map(|key| (key.as_str(), REDACTED_SECRET))
+                .collect();
+            text.push_str(&format!(
+                ", secrets={}",
+                hidden.into_bound_py_any(py)?.repr()?
+            ));
+        }
+        text.push(')');
+        Ok(text)
     }
 }
 
@@ -137,10 +235,11 @@ fn diagnostic_text(diagnostic: &vrl::diagnostic::Diagnostic, vrl_code: &str) -> 
 
 /// One event's VRL run: what the program produced, and the secrets it left.
 ///
-/// `result` carries the mutated event on success and the runtime error
-/// otherwise. `secrets` is the store as it stood when the program finished,
-/// including after an abort - the VRL may have set secrets before failing.
-pub(crate) struct EventOutcome<T = Value> {
+/// `result` carries the events the program left on success and the runtime
+/// error otherwise. `secrets` is the store as it stood when the program
+/// finished, including after an abort - the VRL may have set secrets before
+/// failing.
+pub(crate) struct EventOutcome<T = Vec<Value>> {
     pub(crate) result: Result<T, String>,
     pub(crate) secrets: SecretMap,
 }
@@ -166,7 +265,7 @@ fn run_events(
     vrl_code: &str,
     events: &[String],
     secrets: &SecretMap,
-) -> Result<Vec<EventOutcome<FlatEvent>>, String> {
+) -> Result<Vec<EventOutcome<Vec<FlatEvent>>>, String> {
     on_vrl_stack(|| {
         let program = compile_vrl_program(vrl_code)?;
         Ok(events
@@ -174,7 +273,9 @@ fn run_events(
             .map(|event| {
                 let outcome = execute_vrl_on_event(&program, event, secrets);
                 EventOutcome {
-                    result: outcome.result.map(flat_event),
+                    result: outcome
+                        .result
+                        .map(|left| left.into_iter().map(flat_event).collect()),
                     secrets: outcome.secrets,
                 }
             })
@@ -189,7 +290,7 @@ fn run_events_py(
     vrl_code: &str,
     events: &[String],
     secrets: &SecretMap,
-) -> PyResult<Vec<EventOutcome<FlatEvent>>> {
+) -> PyResult<Vec<EventOutcome<Vec<FlatEvent>>>> {
     py.detach(|| run_events(vrl_code, events, secrets))
         .map_err(compile_error)
 }
@@ -236,7 +337,7 @@ fn execute_vrl_on_event(program: &Program, event_data: &str, secrets: &SecretMap
     let result = match runtime.resolve(&mut target, program, &timezone) {
         // The program's return value is discarded. Callers get the mutated
         // `target.value`, the event after any `.field = ...` assignments.
-        Ok(_) => checked_event(target.value),
+        Ok(_) => program_events(target.value),
         Err(terminate) => Err(match terminate {
             Terminate::Abort(msg) => format!("VRL aborted: {msg}"),
             Terminate::Error(err) => format!("VRL error: {err}"),
@@ -250,27 +351,51 @@ fn execute_vrl_on_event(program: &Program, event_data: &str, secrets: &SecretMap
     }
 }
 
-/// The event a program left, or why it has no dict form.
+/// The events a program left, one per element where it set the event to an array.
 ///
-/// A failed event's value is dropped here, on the thread the program ran on.
-fn checked_event(value: Value) -> Result<Value, String> {
-    if !matches!(value, Value::Object(_)) {
+/// As Vector's `remap` does, an element that is not an object becomes the
+/// `message` field of its own event. One element with no dict form fails the
+/// whole input. A failed value is dropped here, on the thread the program ran on.
+fn program_events(value: Value) -> Result<Vec<Value>, String> {
+    match value {
+        Value::Object(_) => check_event(&value, None).map(|()| vec![value]),
+        Value::Array(items) => items
+            .into_iter()
+            .enumerate()
+            .map(|(index, item)| {
+                let event = match item {
+                    Value::Object(_) => item,
+                    other => Value::Object(ObjectMap::from([("message".into(), other)])),
+                };
+                check_event(&event, Some(index)).map(|()| event)
+            })
+            .collect(),
+        other => Err(format!(
+            "VRL error: the program replaced the event with a value of type {}, and only an object or an array makes events",
+            other.kind_str()
+        )),
+    }
+}
+
+/// Why `event` has no dict form, naming `element` when it came from an array.
+fn check_event(event: &Value, element: Option<usize>) -> Result<(), String> {
+    let named = |path: String| match element {
+        Some(index) => under(format_args!("[{index}]"), path),
+        None => path,
+    };
+    if let Some(path) = first_too_deep(event, MAX_EVENT_NESTING_DEPTH) {
         return Err(format!(
-            "VRL error: the program replaced the event with a value of type {}, and an event must be an object",
-            value.kind_str()
+            "VRL error: field `{}` nests past the {MAX_EVENT_NESTING_DEPTH}-level limit for an event",
+            named(path)
         ));
     }
-    if let Some(path) = first_too_deep(&value, MAX_EVENT_NESTING_DEPTH) {
+    if let Some(path) = first_infinite_float(event) {
         return Err(format!(
-            "VRL error: field `{path}` nests past the {MAX_EVENT_NESTING_DEPTH}-level limit for an event"
+            "VRL error: field `{}` is an infinite float, which has no JSON form",
+            named(path)
         ));
     }
-    if let Some(path) = first_infinite_float(&value) {
-        return Err(format!(
-            "VRL error: field `{path}` is an infinite float, which has no JSON form"
-        ));
-    }
-    Ok(value)
+    Ok(())
 }
 
 /// What a secret's value becomes in an event's error text.
@@ -279,7 +404,7 @@ const REDACTED_SECRET: &str = "<redacted secret>";
 /// `error` with every value in `stores` replaced by `REDACTED_SECRET`.
 ///
 /// A runtime error quotes the value it failed on (`to_int!(get_secret("k"))`),
-/// and the error lands in the event dict. Both the seeded store and the final
+/// and the error lands in the result. Both the seeded store and the final
 /// one count, so a secret the program removed before failing is caught too.
 fn redact_secrets(error: &str, stores: [&SecretMap; 2]) -> String {
     let values: Vec<&str> = stores
@@ -456,48 +581,55 @@ fn flat_event(value: Value) -> FlatEvent {
         .collect()
 }
 
-/// Convert one event's flattened outcome into the dict the Python caller gets back.
-///
-/// `execute_vrl` and `Vector::process_logs` both funnel through here, which is
-/// what keeps the two entry points returning one shape. On success the event's
-/// top-level fields are the dict. On a per-event runtime error the dict carries
-/// `error` and `original` INSTEAD of the event's fields, so `"error" in result`
-/// is the failure check for both.
-fn vrl_outcome_to_py_dict(
-    py: Python<'_>,
-    outcome: Result<FlatEvent, String>,
-    original: &str,
-) -> PyResult<Py<PyAny>> {
-    let result_dict = PyDict::new(py);
-
-    match outcome {
-        Ok(fields) => {
-            for (key, value) in fields {
-                let py_value = match value {
-                    JsonValue::String(s) => s.into_py_any(py)?,
-                    JsonValue::Number(n) => {
-                        if let Some(i) = n.as_i64() {
-                            i.into_py_any(py)?
-                        } else if let Some(f) = n.as_f64() {
-                            f.into_py_any(py)?
-                        } else {
-                            py.None()
-                        }
-                    }
-                    JsonValue::Bool(b) => b.into_py_any(py)?,
-                    // flat_event leaves no array or object at the top level.
-                    JsonValue::Null | JsonValue::Array(_) | JsonValue::Object(_) => py.None(),
-                };
-                result_dict.set_item(key, py_value)?;
+/// One flattened event as the dict the Python caller gets.
+fn event_dict(py: Python<'_>, fields: FlatEvent) -> PyResult<Bound<'_, PyDict>> {
+    let dict = PyDict::new(py);
+    for (key, value) in fields {
+        let py_value = match value {
+            JsonValue::String(s) => s.into_py_any(py)?,
+            JsonValue::Number(n) => {
+                if let Some(i) = n.as_i64() {
+                    i.into_py_any(py)?
+                } else if let Some(f) = n.as_f64() {
+                    f.into_py_any(py)?
+                } else {
+                    py.None()
+                }
             }
-        }
-        Err(e) => {
-            result_dict.set_item("error", e)?;
-            result_dict.set_item("original", original)?;
-        }
+            JsonValue::Bool(b) => b.into_py_any(py)?,
+            // flat_event leaves no array or object at the top level.
+            JsonValue::Null | JsonValue::Array(_) | JsonValue::Object(_) => py.None(),
+        };
+        dict.set_item(key, py_value)?;
     }
+    Ok(dict)
+}
 
-    Ok(result_dict.into())
+/// Convert one input's outcome into the result the Python caller gets back.
+///
+/// Every entry point funnels through here, which is what keeps them returning
+/// one shape. `input` is kept as `original` only for a failure.
+fn event_result(
+    py: Python<'_>,
+    outcome: Result<Vec<FlatEvent>, String>,
+    input: &str,
+    secrets: Option<SecretMap>,
+) -> PyResult<EventResult> {
+    let (events, error) = match outcome {
+        Ok(events) => (events, None),
+        Err(error) => (Vec::new(), Some(error)),
+    };
+    let dicts = events
+        .into_iter()
+        .map(|fields| event_dict(py, fields))
+        .collect::<PyResult<Vec<_>>>()?;
+    Ok(EventResult {
+        ok: error.is_none(),
+        events: PyList::new(py, dicts)?.unbind(),
+        original: error.is_some().then(|| input.to_string()),
+        error,
+        secrets,
+    })
 }
 
 /// Batch VRL runner that keeps counters across calls. Its config is stored, never applied.
@@ -511,9 +643,10 @@ struct Vector {
     config: JsonValue,
     initialized: bool,
     // Counters behind get_stats(), Saturating so telemetry pegs at u64::MAX
-    // rather than panicking on overflow. Every event process_logs attempts
+    // rather than panicking on overflow. Every input process_logs attempts
     // lands in exactly one of events_processed or errors.
     events_processed: Saturating<u64>,
+    events_emitted: Saturating<u64>,
     errors: Saturating<u64>,
     bytes_processed: Saturating<u64>,
     // Set by initialize(), so uptime_seconds is 0.0 on an uninitialized
@@ -543,6 +676,7 @@ impl Vector {
             config,
             initialized: false,
             events_processed: Saturating(0),
+            events_emitted: Saturating(0),
             errors: Saturating(0),
             bytes_processed: Saturating(0),
             started_at: None,
@@ -557,6 +691,7 @@ impl Vector {
     fn initialize(&mut self) -> PyResult<bool> {
         self.initialized = true;
         self.events_processed = Saturating(0);
+        self.events_emitted = Saturating(0);
         self.errors = Saturating(0);
         self.bytes_processed = Saturating(0);
         self.started_at = Some(Instant::now());
@@ -572,7 +707,7 @@ impl Vector {
         slf: &Bound<'_, Self>,
         logs: Vec<String>,
         vrl_code: String,
-    ) -> PyResult<Vec<Py<PyAny>>> {
+    ) -> PyResult<Vec<EventResult>> {
         if !slf.borrow().initialized {
             return Err(PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(
                 "Vector not initialized",
@@ -586,22 +721,26 @@ impl Vector {
 
         let mut results = Vec::with_capacity(logs.len());
         let mut processed = Saturating(0);
+        let mut emitted = Saturating(0);
         let mut errors = Saturating(0);
         // bytes_processed is input volume read, so an event that fails at
         // runtime still counts its bytes.
         let mut bytes = Saturating(0);
         for (log, outcome) in logs.iter().zip(outcomes) {
             bytes += Saturating(log.len() as u64);
-            if outcome.result.is_ok() {
-                processed += Saturating(1);
-            } else {
-                errors += Saturating(1);
+            match &outcome.result {
+                Ok(events) => {
+                    processed += Saturating(1);
+                    emitted += Saturating(events.len() as u64);
+                }
+                Err(_) => errors += Saturating(1),
             }
-            results.push(vrl_outcome_to_py_dict(py, outcome.result, log)?);
+            results.push(event_result(py, outcome.result, log, None)?);
         }
 
         let mut this = slf.borrow_mut();
         this.events_processed += processed;
+        this.events_emitted += emitted;
         this.errors += errors;
         this.bytes_processed += bytes;
         Ok(results)
@@ -611,7 +750,9 @@ impl Vector {
     ///
     /// Real accumulated counts, measured from the last `initialize()`. A
     /// batch whose VRL fails to COMPILE raises before any event is touched
-    /// and so moves no counter - `errors` counts per-event runtime failures.
+    /// and so moves no counter. `inputs` counts the logs handed in, `errors` the
+    /// ones that failed or aborted, `events_processed` the rest, and
+    /// `events_emitted` the events those came out as.
     fn get_stats(&self) -> PyResult<Py<PyAny>> {
         let uptime_seconds = self
             .started_at
@@ -619,7 +760,9 @@ impl Vector {
 
         Python::attach(|py| {
             let stats_dict = PyDict::new(py);
+            stats_dict.set_item("inputs", (self.events_processed + self.errors).0)?;
             stats_dict.set_item("events_processed", self.events_processed.0)?;
+            stats_dict.set_item("events_emitted", self.events_emitted.0)?;
             stats_dict.set_item("bytes_processed", self.bytes_processed.0)?;
             stats_dict.set_item("errors", self.errors.0)?;
             stats_dict.set_item("uptime_seconds", uptime_seconds)?;
@@ -636,10 +779,10 @@ impl Vector {
 /// with `get_secret(key)`, which returns None for a key that is not set.
 /// Omitting it starts each event with no secrets.
 ///
-/// Returns one dict per input event, holding the event's top-level fields on
-/// success, or `error` and `original` on a per-event runtime failure. Secrets
-/// the program set are NOT in that dict - use `execute_vrl_with_secrets` to
-/// read them back.
+/// Returns one `EventResult` per input, in input order. `ok` says whether the
+/// program ran to the end, `events` holds what it left, and `error` and
+/// `original` are set when it did not. `secrets` is None - use
+/// `execute_vrl_with_secrets` to read the program's secrets back.
 #[pyfunction]
 #[pyo3(signature = (vrl_code, input_data, secrets=None))]
 fn execute_vrl(
@@ -647,30 +790,27 @@ fn execute_vrl(
     vrl_code: String,
     input_data: Vec<String>,
     secrets: Option<SecretMap>,
-) -> PyResult<Vec<Py<PyAny>>> {
+) -> PyResult<Vec<EventResult>> {
     let outcomes = run_events_py(py, &vrl_code, &input_data, &secrets.unwrap_or_default())?;
     input_data
         .iter()
         .zip(outcomes)
-        .map(|(input, outcome)| vrl_outcome_to_py_dict(py, outcome.result, input))
+        .map(|(input, outcome)| event_result(py, outcome.result, input, None))
         .collect()
 }
 
-/// Execute VRL and hand back each event's secret store alongside the event
+/// Execute VRL and hand back each input's secret store with its result
 ///
-/// Same execution as `execute_vrl` - the difference is only what comes back.
-/// Each entry is a dict with two keys:
-///
-/// - `event`: exactly what `execute_vrl` returns for that input.
-/// - `secrets`: a `dict[str, str]` of the event's secrets after the program
-///   ran, being the `secrets` argument plus any `set_secret` calls and minus
-///   any `remove_secret` calls.
+/// Same execution as `execute_vrl`, and each `EventResult` has `secrets` set:
+/// a `dict[str, str]` of the event's secrets after the program ran, being the
+/// `secrets` argument plus any `set_secret` calls and minus any
+/// `remove_secret` calls.
 ///
 /// Secrets are per-event: each input starts from the same `secrets` argument,
 /// and one event's `set_secret` is invisible to the next.
 ///
-/// An event whose program aborts still reports its secrets, as they stood when
-/// the program failed.
+/// An input whose program fails or aborts still reports its secrets, as they
+/// stood when it stopped.
 #[pyfunction]
 #[pyo3(signature = (vrl_code, input_data, secrets=None))]
 fn execute_vrl_with_secrets(
@@ -678,16 +818,13 @@ fn execute_vrl_with_secrets(
     vrl_code: String,
     input_data: Vec<String>,
     secrets: Option<SecretMap>,
-) -> PyResult<Vec<Py<PyAny>>> {
+) -> PyResult<Vec<EventResult>> {
     let outcomes = run_events_py(py, &vrl_code, &input_data, &secrets.unwrap_or_default())?;
-    let mut results = Vec::with_capacity(input_data.len());
-    for (input, outcome) in input_data.iter().zip(outcomes) {
-        let entry = PyDict::new(py);
-        entry.set_item("event", vrl_outcome_to_py_dict(py, outcome.result, input)?)?;
-        entry.set_item("secrets", outcome.secrets)?;
-        results.push(entry.into());
-    }
-    Ok(results)
+    input_data
+        .iter()
+        .zip(outcomes)
+        .map(|(input, outcome)| event_result(py, outcome.result, input, Some(outcome.secrets)))
+        .collect()
 }
 
 /// Compile `vrl_code` without running it, and report whether it compiled.
@@ -832,6 +969,7 @@ fn vector_bindings(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
     m.add_class::<Vector>()?;
     m.add_class::<VrlResult>()?;
+    m.add_class::<EventResult>()?;
 
     m.add_function(wrap_pyfunction!(execute_vrl, m)?)?;
     m.add_function(wrap_pyfunction!(execute_vrl_with_secrets, m)?)?;
@@ -844,6 +982,13 @@ fn vector_bindings(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(list_enrichment_tables, m)?)?;
 
     Ok(())
+}
+
+/// The single event of a program that left the event an object.
+#[cfg(test)]
+pub(crate) fn only(mut events: Vec<Value>) -> Value {
+    assert_eq!(events.len(), 1, "{events:?}");
+    events.remove(0)
 }
 
 #[cfg(test)]
@@ -999,7 +1144,7 @@ mod tests {
         .expect("the gated functions compile under full-stdlib");
 
         let outcome = execute_vrl_on_event(&program, r#"{"message":"seed"}"#, &SecretMap::new());
-        let json = vrl_value_to_json(outcome.result.expect("execution succeeds"));
+        let json = vrl_value_to_json(only(outcome.result.expect("execution succeeds")));
         assert!(
             json.get("path")
                 .and_then(|v| v.as_str())
@@ -1041,7 +1186,7 @@ mod tests {
             r#"{"message": "{\"level\": \"info\"}"}"#,
             &SecretMap::new(),
         );
-        let json = vrl_value_to_json(outcome.result.expect("execution succeeds"));
+        let json = vrl_value_to_json(only(outcome.result.expect("execution succeeds")));
         assert_eq!(json.get("level").and_then(|v| v.as_str()), Some("info"));
     }
 
@@ -1060,7 +1205,7 @@ mod tests {
         // sha1 returns vrl's Value::String variant, distinct from Value::Bytes.
         let program = compile_vrl_program(r#".digest = sha1("abc")"#).expect("compiles");
         let outcome = execute_vrl_on_event(&program, r#"{"message":"seed"}"#, &SecretMap::new());
-        let json = vrl_value_to_json(outcome.result.expect("program runs"));
+        let json = vrl_value_to_json(only(outcome.result.expect("program runs")));
         assert_eq!(json["digest"], "a9993e364706816aba3e25717850c26c9cd0d89d");
     }
 
@@ -1135,13 +1280,13 @@ mod tests {
                 )
             })
             .unwrap_or_else(|e| panic!("{name}: {e}"));
-            let event = outcomes.into_iter().next().unwrap().result.unwrap();
-            assert_eq!(event["x"], expected, "{name}");
+            let events = outcomes.into_iter().next().unwrap().result.unwrap();
+            assert_eq!(events[0]["x"], expected, "{name}");
         }
     }
 
     /// The first outcome of running `vrl` over `event` from a small caller stack.
-    fn run_on_caller_stack(vrl: &'static str, event: String) -> Result<FlatEvent, String> {
+    fn run_on_caller_stack(vrl: &'static str, event: String) -> Result<Vec<FlatEvent>, String> {
         on_caller_stack(move || run_events(vrl, &[event], &SecretMap::new()))
             .expect("compiles")
             .into_iter()
@@ -1156,7 +1301,7 @@ mod tests {
         let at_limit = run_on_caller_stack(". = unflatten(.)", dotted(MAX_EVENT_NESTING_DEPTH - 1))
             .expect("an event nesting exactly to the limit comes back");
         assert!(
-            at_limit["a"]
+            at_limit[0]["a"]
                 .as_str()
                 .is_some_and(|text| text.starts_with(r#"{"a":"#))
         );
@@ -1240,26 +1385,38 @@ mod tests {
         assert!(caught.is_err());
     }
 
-    fn run_seed(vrl: &str, event: &str) -> Result<Value, String> {
+    fn run_seed(vrl: &str, event: &str) -> Result<Vec<Value>, String> {
         let program = compile_vrl_program(vrl).expect("compiles");
         execute_vrl_on_event(&program, event, &SecretMap::new()).result
     }
 
     #[test]
-    fn a_program_that_replaces_the_event_with_a_non_object_fails_the_event() {
-        for (vrl, kind) in [
-            (". = [1, 2]", "array"),
-            (r#". = "value""#, "string"),
-            (". = 3", "integer"),
+    fn an_array_root_is_one_event_per_element() {
+        for (vrl, expected) in [
+            (r#". = {"a": 1}"#, json!([{"a": 1}])),
+            (r#". = [{"a": 1}, {"a": 2}]"#, json!([{"a": 1}, {"a": 2}])),
+            (
+                r#". = [1, "two", null, [3]]"#,
+                json!([{"message": 1}, {"message": "two"}, {"message": null}, {"message": [3]}]),
+            ),
+            (". = []", json!([])),
         ] {
+            let events = run_seed(vrl, r#"{"message":"seed"}"#).expect("an array makes events");
+            let got: Vec<JsonValue> = events.into_iter().map(vrl_value_to_json).collect();
+            assert_eq!(JsonValue::Array(got), expected, "for {vrl:?}");
+        }
+    }
+
+    #[test]
+    fn a_program_that_replaces_the_event_with_a_scalar_fails_the_event() {
+        for (vrl, kind) in [(r#". = "value""#, "string"), (". = 3", "integer")] {
             let error = run_seed(vrl, r#"{"message":"seed"}"#)
-                .expect_err("a non-object event has no dict form");
+                .expect_err("a scalar event has no dict form");
             assert!(
                 error.contains(&format!("replaced the event with a value of type {kind}")),
                 "for {vrl:?}: {error}"
             );
         }
-        assert!(run_seed(". = {\"a\": 1}", r#"{"message":"seed"}"#).is_ok());
     }
 
     #[test]
@@ -1276,7 +1433,7 @@ mod tests {
         }
         for edge in [i64::MAX, i64::MIN] {
             let event = format!(r#"{{"id": {edge}}}"#);
-            let json = vrl_value_to_json(run_seed(".seen = true", &event).expect("in range"));
+            let json = vrl_value_to_json(only(run_seed(".seen = true", &event).expect("in range")));
             assert_eq!(json["id"], json!(edge), "for {edge}");
         }
     }

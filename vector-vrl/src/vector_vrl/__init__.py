@@ -23,6 +23,7 @@ from .config_check import (
 # fallbacks below.
 if TYPE_CHECKING:
     from ._bindings.vector_bindings import (
+        EventResult,
         Vector,
         VrlResult,
         clear_enrichment_tables,
@@ -39,6 +40,7 @@ if TYPE_CHECKING:
 else:
     try:
         from ._bindings import (
+            EventResult,
             Vector,
             VrlResult,
             clear_enrichment_tables,
@@ -67,6 +69,13 @@ else:
             def __init__(self, *_args, **_kwargs):
                 """Raise ImportError because Vector bindings are not available."""
                 raise ImportError("Vector bindings not available")
+
+        class EventResult:
+            """Placeholder EventResult used when the native bindings are unavailable."""
+
+            def __init__(self, *_args, **_kwargs):
+                """Raise ImportError because VRL bindings are not available."""
+                raise ImportError("VRL bindings not available")
 
         class VrlResult:
             """Placeholder VrlResult used when the native bindings are unavailable."""
@@ -157,10 +166,11 @@ except (
 
 # Re-export key components
 __all__ = [
+    "EventResult",
     "Vector",
     "VrlResult",
     "execute_vrl",
-    # Same execution as execute_vrl, but each entry also carries the event's
+    # Same execution as execute_vrl, but each result also has the event's
     # secret store after the program ran
     "execute_vrl_with_secrets",
     "validate_vrl",

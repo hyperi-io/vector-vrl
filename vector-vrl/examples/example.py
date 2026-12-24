@@ -22,8 +22,10 @@ check = validate_vrl(vrl)
 print("VRL compiles:", check.success)
 
 # execute_vrl compiles once, then runs it over every string in the input list.
+# Each input gets one result: its events, or the error that stopped it.
 events = [json.dumps({"message": json.dumps({"level": "info"})})]
-print("execute_vrl:", execute_vrl(vrl, events))
+for result in execute_vrl(vrl, events):
+    print("execute_vrl:", result.events if result.ok else result.error)
 
 # Vector is a batch runner over the same compiler - initialize() first.
 pipeline = Vector({})

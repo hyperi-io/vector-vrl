@@ -363,7 +363,7 @@ impl FunctionExpression for RemoveSecretFn {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{compile_vrl_program, execute_vrl_on_event, vrl_value_to_json};
+    use crate::{compile_vrl_program, execute_vrl_on_event, only, vrl_value_to_json};
 
     /// Run `vrl` over a seed event with `secrets` preloaded, returning the
     /// event and the secrets the program left behind.
@@ -377,7 +377,7 @@ mod tests {
             .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
             .collect();
         let outcome = execute_vrl_on_event(&program, r#"{"message":"seed"}"#, &initial);
-        Ok((vrl_value_to_json(outcome.result?), outcome.secrets))
+        Ok((vrl_value_to_json(only(outcome.result?)), outcome.secrets))
     }
 
     #[test]

@@ -38,7 +38,7 @@ if err == null {
 """
 
 execute_vrl(vrl, ['{"message": "{\\"level\\": \\"info\\"}"}'])
-# [{'level': 'info', 'message': '{"level": "info"}'}]
+# [EventResult(ok=True, events=[{'level': 'info', 'message': '{"level": "info"}'}], error=None, original=None)]
 
 validate_vrl(vrl).success
 # True

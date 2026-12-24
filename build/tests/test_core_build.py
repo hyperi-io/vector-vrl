@@ -33,10 +33,11 @@ from core_build import verify_python_layer
         pytest.param(
             {
                 "vector_vrl/__init__.py": (
+                    "from types import SimpleNamespace\n"
                     "def get_bindings_info():\n"
                     "    return {'bundled': True}\n"
                     "def execute_vrl(code, events):\n"
-                    "    return [{'ok': True} for _ in events]\n"
+                    "    return [SimpleNamespace(events=[{'ok': True}]) for _ in events]\n"
                 )
             },
             True,

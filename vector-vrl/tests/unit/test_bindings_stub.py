@@ -16,7 +16,11 @@ from pathlib import Path
 
 import pytest
 
-bindings = pytest.importorskip("vector_vrl._bindings.vector_bindings")
+from tests.bindings import require_bindings
+
+require_bindings()
+
+from vector_vrl._bindings import vector_bindings as bindings  # noqa: E402
 
 STUB = Path(bindings.__file__).with_name("vector_bindings.pyi")
 

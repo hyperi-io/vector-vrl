@@ -9,7 +9,10 @@ from pathlib import Path
 
 import pytest
 
+from tests.bindings import require_bindings
 from vector_vrl import validate_config
+
+require_bindings()
 
 GOOD_VRL = ".level = upcase!(.level)"
 # Missing the required `!` on a fallible call - genuinely uncompilable.

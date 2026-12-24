@@ -26,15 +26,13 @@ from pathlib import Path
 
 import pytest
 
+from tests.bindings import require_bindings
+
 _SRC = Path(__file__).resolve().parents[2] / "src"
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
-# Skip just this module (not the session) when the crate isn't built.
-pytest.importorskip(
-    "vector_vrl._bindings",
-    reason="compiled PyO3 bindings not built - run: cd vector-bindings && maturin develop --release",
-)
+require_bindings()
 
 from vector_vrl import Vector, execute_vrl, validate_vrl  # noqa: E402
 

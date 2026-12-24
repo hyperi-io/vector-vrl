@@ -15,7 +15,10 @@ from pathlib import Path
 
 import pytest
 
+from tests.bindings import require_bindings
 from vector_vrl import execute_vrl, validate_vrl
+
+require_bindings()
 
 DATA = Path(__file__).parent.parent / "data"
 EXAMPLES = json.loads((DATA / "vrl_examples.json").read_text(encoding="utf-8"))

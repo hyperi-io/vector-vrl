@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.bindings import require_bindings
 from vector_vrl import validate_config, validate_config_with_vector
 
 pytestmark = pytest.mark.integration
@@ -97,6 +98,7 @@ def test_a_good_config_validates(tmp_path: Path, monkeypatch, name: str):
 
 def test_broken_wiring_is_caught_and_named(tmp_path: Path):
     _require_vector()
+    require_bindings()
     cfg = _write(tmp_path, BAD_WIRING)
 
     # The in-process check passes it - the VRL itself is valid.
@@ -110,6 +112,7 @@ def test_broken_wiring_is_caught_and_named(tmp_path: Path):
 
 def test_enrichment_vrl_validates_through_the_binary(tmp_path: Path):
     _require_vector()
+    require_bindings()
     (tmp_path / "users.csv").write_text("id,name\n1,alice\n", encoding="utf-8")
     cfg = _write(tmp_path, ENRICHMENT)
 

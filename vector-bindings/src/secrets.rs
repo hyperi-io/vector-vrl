@@ -60,7 +60,7 @@ impl std::fmt::Debug for RedactedKeys<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut map = f.debug_map();
         for key in self.0.keys() {
-            map.entry(key, &"<redacted secret>");
+            map.entry(key, &crate::REDACTED_SECRET);
         }
         map.finish()
     }

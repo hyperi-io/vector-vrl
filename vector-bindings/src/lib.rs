@@ -274,7 +274,7 @@ fn checked_event(value: Value) -> Result<Value, String> {
 }
 
 /// What a secret's value becomes in an event's error text.
-const REDACTED_SECRET: &str = "<redacted secret>";
+pub(crate) const REDACTED_SECRET: &str = "[CREDENTIAL_FIELD_REDACTED]";
 
 /// `error` with every value in `stores` replaced by `REDACTED_SECRET`.
 ///
@@ -1197,7 +1197,10 @@ mod tests {
                 .result
                 .expect_err("the value is not an integer or a timestamp");
             assert!(!error.contains("hunter2"), "{vrl}: {error}");
-            assert!(error.contains(REDACTED_SECRET), "{vrl}: {error}");
+            assert!(
+                error.contains("[CREDENTIAL_FIELD_REDACTED]"),
+                "{vrl}: {error}"
+            );
             assert!(!error.contains("-and-more"), "{vrl}: {error}");
         }
     }

@@ -63,8 +63,8 @@ class TestVrlResultImmutability:
             result.error_type = "tampered"  # ty: ignore[invalid-assignment]
 
     def test_repr_on_success(self):
-        """repr() is Rust's derived Debug format, not Python-native - lowercase
-        `true` and `Some(...)` wrapping an Option, not `True`/a bare string."""
+        """repr() writes values as Rust does, `true` and `Some(...)`, and leaves out
+        `error_type`."""
         ok = validate_vrl(".x = 1")
         assert (
             repr(ok)

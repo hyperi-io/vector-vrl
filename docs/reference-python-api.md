@@ -203,9 +203,7 @@ Four read-only attributes:
 | `error` | `str \| None` | `None` | compiler message |
 | `error_type` | `str \| None` | `None` | `"compilation_error"` |
 
-`repr()` is Rust's derived `Debug` format, not Python-native - lowercase
-`true`/`false` and an `Option` wrapping (`Some("...")` or `None`), not a bare
-Python string:
+`repr()` shows `success`, `output` and `error`, and leaves out `error_type`, which `success` already settles. It writes the values as Rust does, not as Python does: lowercase `true`/`false`, and `Some("...")` or `None`.
 
 ```python
 >>> repr(validate_vrl('.level = upcase!(.level)'))
@@ -466,11 +464,11 @@ The bracket limit is tested in `vector-bindings/src/nesting.rs` and `vector-vrl/
 
 `vector_vrl.__all__` lists `THGPerformanceAssessor`, `THGMetrics`, `THGResult`, `quick_thg_assessment`, `assess_vrl_performance`, `execute_vector_pipeline`, `VectorTestRunner`, `ProductionPatterns`, `production_patterns`, and the `get_apache_combined` / `get_nginx_access` / `get_json_application` / `get_kubernetes_pods` / `get_docker_container` pattern helpers.
 
-These are a different thing to everything above. They shell out to a
-`vector` BINARY - the first `vector` on PATH, else `/usr/bin/vector`, or
-the path you pass - and `VectorTestRunner` raises `RuntimeError` at
-construction if no binary exists there. They do not use the compiled
-bindings, so neither VRL guard applies: the binary has Vector's whole function set, `http_request` and `get_env_var` included. Give them only VRL you trust.
+These are a different thing to everything above, and none of them uses the compiled bindings.
+
+`THGPerformanceAssessor`, `quick_thg_assessment`, `assess_vrl_performance`, `execute_vector_pipeline` and `VectorTestRunner` shell out to a `vector` BINARY - the first `vector` on PATH, else `/usr/bin/vector`, or the path you pass - and `VectorTestRunner` raises `RuntimeError` at construction if no binary exists there. Neither VRL guard applies to them: the binary has Vector's whole function set, `http_request` and `get_env_var` included. Give them only VRL you trust. `THGMetrics` and `THGResult` hold the assessor's results.
+
+`ProductionPatterns`, `production_patterns` and the `get_*` pattern helpers load Vector configs from YAML files in the package. They need PyYAML (`pip install vector-vrl[yaml]`) and no binary. `ProductionPatterns.benchmark_all_patterns` needs both, and a pattern it cannot run gets an `error` in its entry.
 
 `VectorTestRunner` feeds the logs to Vector on stdin and returns when Vector
 exits, so a run takes as long as the work. Its `timeout` (60 s by default)

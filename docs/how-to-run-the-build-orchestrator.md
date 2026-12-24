@@ -28,16 +28,18 @@ flowchart TB
 
 *Figure 1. L4 Detail -- Build orchestrator. Read each stage left to right, then down.* Up: [vector-vrl documentation](README.md).
 
-| Step | What `build/` runs |
-|---|---|
-| Pick release | `git ls-remote --tags` on vectordotdev/vector, the two newest releases in turn. When that fails, a fixed list of older releases in `vector_detection.py` |
-| Download source | The release tarball into `vector/` at the repo root, else a shallow `git clone` |
-| Compile Vector | `cargo build --release --lib` in `vector/` with four features, skipped when a build of the same release under 24 hours old is there |
-| Sync deps | Rewrites the `serde_json` line in `vector-bindings/Cargo.toml` to the version in Vector's workspace |
-| Build crate | `cargo build --lib` in `vector-bindings/` |
-| maturin develop | `uv run maturin develop` in `vector-vrl/`, then a check that the package imports and runs VRL |
+The steps in the figure, as `build/` runs them:
 
-A download failure, or a failure the build log classes as an upstream compile error, moves on to the older release. Any other failure stops the run, because the problem is in this repo, not upstream. Exit code is 0 on success, 1 on failure.
+- Pick release runs `git ls-remote --tags` on vectordotdev/vector and takes the two newest releases in turn. When that fails, it uses a fixed list of older releases in `vector_detection.py`.
+- Download source puts the release tarball into `vector/` at the repo root, else a shallow `git clone`.
+- Compile Vector runs `cargo build --release --lib` in `vector/` with four features. It's skipped when a build of the same release under 24 hours old is there.
+- Sync deps rewrites the `serde_json` line in `vector-bindings/Cargo.toml` to the version in Vector's workspace.
+- Build crate runs `cargo build --lib` in `vector-bindings/`.
+- maturin develop runs `uv run maturin develop` in `vector-vrl/`, then checks that the package imports and runs VRL. maturin must be on PATH, because it isn't one of the project's dependencies.
+
+A download failure, or a failure the build log classes as an upstream compile error, moves on to the older release. Any other failure stops the run, because the problem is in this repo, not upstream. A failed crate build doesn't stop it on its own: the `maturin develop` result decides. Exit code is 0 on success, 1 on failure.
+
+The three build steps are each killed after 10 minutes with no output, 15 minutes with no build-progress line, or 30 minutes in one compile phase.
 
 The sync step edits a tracked file. Read `git diff vector-bindings/Cargo.toml` after a run before you commit anything.
 
@@ -53,12 +55,12 @@ The launcher creates `build/.venv` and runs `uv sync` on first use, then runs `b
 uv run --directory build python build_system.py
 ```
 
-| Flag | Effect |
-|---|---|
-| `--clean` | Deletes `target`, `.tmp` and `vector` at the repo root, not under `build/`, then builds. With `--test-flow` or `--skip-vector` the run ends before the clean, so nothing is deleted |
-| `--verbose`, `-v` | Sets `VECTOR_VRL_VERBOSE=true`. Setting it yourself does the same |
-| `--test-flow` | Runs build detection and release discovery without compiling, plus the dependency sync when a Vector build is there: the cheap check that the orchestrator is wired up |
-| `--skip-vector` | Runs stage 2 against an existing Vector build. Exits 1 with `No Vector build found` when there's none |
+The flags:
+
+- `--clean` deletes `target`, `.tmp` and `vector` at the repo root, not under `build/`, then builds. With `--test-flow` or `--skip-vector` the run ends before the clean, so nothing is deleted.
+- `--verbose`, `-v` sets `VECTOR_VRL_VERBOSE=true`. Setting it yourself does the same.
+- `--test-flow` runs build detection and release discovery without compiling, plus the dependency sync when a Vector build is there: the cheap check that the orchestrator is wired up.
+- `--skip-vector` runs stage 2 against an existing Vector build. It exits 1 with `No Vector build found` when there's none.
 
 `--clean` deletes the `vector/` checkout, which is gitignored, so nothing warns you and nothing restores it. The next full run downloads it again.
 

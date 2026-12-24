@@ -9,7 +9,7 @@ make test       # tests
 make build      # the vector-vrl wheel
 ```
 
-Each target runs `uv run --directory <component> --with hyperi-ci hyperi-ci run <stage> -C .` for the components it covers. The narrower targets are `quality-rust`, `quality-python`, `test-rust` and `test-python`, and the root `Makefile` shows what fans out where.
+Each component target runs `cd <component> && uvx --python 3.15 --refresh hyperi-ci run <stage> -C .` for the components it covers. The narrower targets are `quality-rust`, `quality-python`, `quality-docs`, `test-rust` and `test-python`, and the root `Makefile` shows what fans out where. `quality-docs` is different: it lints the docs from the root, as part of `make quality`.
 
 ## Getting a Rust change into Python
 
@@ -17,12 +17,16 @@ Each target runs `uv run --directory <component> --with hyperi-ci hyperi-ci run 
 cd vector-bindings
 cargo build --release
 cargo test               # the test modules in src/
+
+cd ../vector-vrl
 maturin develop --release
 ```
 
+maturin isn't one of the project's dependencies: install it, or run it as `uvx maturin`.
+
 `cargo test` covers the compiler, the guards, enrichment tables and secrets in Rust. It doesn't rebuild the Python extension, and that's the step people miss.
 
-The compiled extension sits in the source tree at `vector-vrl/src/vector_vrl/_bindings/vector_bindings.*.so`, gitignored. The first `uv run` in `vector-vrl/` builds it when it creates the venv, and a later Rust edit doesn't trigger a rebuild. Edit `lib.rs`, run the Python tests, and they exercise whatever `.so` was there before, passing or failing for reasons that have nothing to do with your change. `maturin develop --release` is what rebuilds it.
+The compiled extension sits in the source tree at `vector-vrl/src/vector_vrl/_bindings/vector_bindings.*.so`, gitignored. The first `uv run` in `vector-vrl/` builds it when it creates the venv, and a later Rust edit doesn't trigger a rebuild. Edit `lib.rs`, run the Python tests, and they exercise whatever `.so` was there before, passing or failing for reasons that have nothing to do with your change. `maturin develop --release`, run from `vector-vrl/`, is what rebuilds it. Run from `vector-bindings/` it installs a separate top-level `vector_bindings` module that the package never imports, and the old `.so` stays.
 
 When a change you know you made seems to have no effect, compare timestamps first:
 

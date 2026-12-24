@@ -108,7 +108,7 @@ One PyPI wheel built from a three-component checkout. The repo and the package s
 | `Makefile` | The one thing the root is a working directory for |
 | `docs/` | Architecture, building and testing, the orchestrator, the Python API reference |
 
-There's no manifest at the root, just the three below it ([issue #22](https://github.com/hyperi-io/vector-vrl/issues/22)). Never edit anything under `vector/`: it's an upstream checkout the orchestrator downloads, gitignored.
+There's no manifest at the root, just the three below it ([issue #22](https://github.com/hyperi-io/vector-vrl/issues/22)). Each component resolves its own dependencies and only `vector-vrl` ships, so a root manifest would have nothing to declare. Never edit anything under `vector/`: it's an upstream checkout the orchestrator downloads, gitignored.
 
 ### Commands that prove a change
 

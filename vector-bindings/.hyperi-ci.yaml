@@ -10,7 +10,7 @@
 language: rust
 classification: general-oss
 project:
-  status: experimental
+  status: ga
 quality:
   enabled: true
 test:

@@ -121,7 +121,7 @@ on every build:
 | `set_secret(key, secret)` | Stores it, replacing any value under that key. Returns `null` |
 | `remove_secret(key)` | Drops it. Removing a key that is not set is not an error |
 
-These match the semantics of Vector 0.58.0's functions. Secrets are a separate channel, and reach the event dict only where the program copies one into a field. A runtime error that quotes a secret's value, as `to_int!(get_secret("k"))` does, has `<redacted secret>` in its place.
+These match the semantics of Vector 0.58.0's functions. Secrets are a separate channel, and reach the event dict only where the program copies one into a field. A runtime error that quotes a secret's value, as `to_int!(get_secret("k"))` does, has `[CREDENTIAL_FIELD_REDACTED]` in its place.
 
 ```python
 >>> execute_vrl('.k = get_secret("api_key")', ['{"x":1}'], {"api_key": "abc123"})

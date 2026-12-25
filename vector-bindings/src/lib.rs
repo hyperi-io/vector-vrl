@@ -3,8 +3,10 @@ mod nesting;
 mod secrets;
 
 use pyo3::IntoPyObjectExt;
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyDictMethods, PyList};
+use pyo3::types::{PyDict, PyDictMethods, PyList, PyType};
+use pyo3::{PyTraverseError, PyVisit};
 use serde_json::Value as JsonValue;
 use std::collections::BTreeMap;
 use std::num::Saturating;
@@ -79,19 +81,25 @@ impl EventResult {
     #[new]
     #[pyo3(signature = (ok, events, error=None, original=None, secrets=None))]
     fn new(
+        py: Python<'_>,
         ok: bool,
         events: Py<PyList>,
         error: Option<String>,
         original: Option<String>,
         secrets: Option<SecretMap>,
-    ) -> Self {
-        EventResult {
+    ) -> PyResult<Self> {
+        if ok != error.is_none() || (!ok && !events.bind(py).is_empty()) {
+            return Err(PyValueError::new_err(
+                "an ok result has no error, and a failed one has an error and no events",
+            ));
+        }
+        Ok(EventResult {
             ok,
             events,
             error,
             original,
             secrets,
-        }
+        })
     }
 
     // A getter method, because `#[pyo3(get)]` on a `Py` field makes a member
@@ -101,15 +109,23 @@ impl EventResult {
         self.events.clone_ref(py)
     }
 
-    /// The constructor's arguments, which is what pickle rebuilds a result from.
-    fn __getnewargs__(&self, py: Python<'_>) -> EventResultArgs {
-        (
-            self.ok,
-            self.events.clone_ref(py),
-            self.error.clone(),
-            self.original.clone(),
-            self.secrets.clone(),
-        )
+    /// The class and its constructor's arguments, which every pickle protocol
+    /// rebuilds a result from.
+    fn __reduce__<'py>(slf: &Bound<'py, Self>) -> (Bound<'py, PyType>, EventResultArgs) {
+        let result = slf.get();
+        let args = (
+            result.ok,
+            result.events.clone_ref(slf.py()),
+            result.error.clone(),
+            result.original.clone(),
+            result.secrets.clone(),
+        );
+        (slf.get_type(), args)
+    }
+
+    /// Lets Python collect a result that its own events refer to.
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        visit.call(&self.events)
     }
 
     fn __eq__(&self, py: Python<'_>, other: &Bound<'_, Self>) -> PyResult<bool> {
@@ -121,7 +137,7 @@ impl EventResult {
             && self.events.bind(py).eq(other.events.bind(py))?)
     }
 
-    /// Names the secrets and hides their values, because a repr ends up in logs.
+    /// Hides the values in `secrets`, because a repr ends up in logs.
     fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
         let mut text = format!(
             "EventResult(ok={}, events={}, error={}, original={}",
@@ -401,17 +417,32 @@ fn check_event(event: &Value, element: Option<usize>) -> Result<(), String> {
 /// What a secret's value becomes in an event's error text.
 const REDACTED_SECRET: &str = "<redacted secret>";
 
+/// The forms an error can quote `value` in: as it is, as Rust's `Debug` escapes
+/// it, and as VRL's own `Display` does.
+fn quoted_forms(value: &str) -> [String; 3] {
+    let debug = format!("{value:?}");
+    [
+        value.to_string(),
+        debug[1..debug.len() - 1].to_string(),
+        value
+            .replace('\\', r"\\")
+            .replace('"', r#"\""#)
+            .replace('\n', r"\n"),
+    ]
+}
+
 /// `error` with every value in `stores` replaced by `REDACTED_SECRET`.
 ///
 /// A runtime error quotes the value it failed on (`to_int!(get_secret("k"))`),
 /// and the error lands in the result. Both the seeded store and the final
 /// one count, so a secret the program removed before failing is caught too.
 fn redact_secrets(error: &str, stores: [&SecretMap; 2]) -> String {
-    let values: Vec<&str> = stores
+    let values: Vec<String> = stores
         .iter()
         .flat_map(|store| store.values())
-        .map(String::as_str)
-        .filter(|value| !value.is_empty() && error.contains(value))
+        .filter(|value| !value.is_empty())
+        .flat_map(|value| quoted_forms(value))
+        .filter(|form| error.contains(form))
         .collect();
     if values.is_empty() {
         return error.to_string();
@@ -1344,6 +1375,28 @@ mod tests {
             assert!(!error.contains("hunter2"), "{vrl}: {error}");
             assert!(error.contains(REDACTED_SECRET), "{vrl}: {error}");
             assert!(!error.contains("-and-more"), "{vrl}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_secret_an_error_quotes_escaped_is_redacted() {
+        let secret = "first\"\\line\n\tsecond";
+        let secrets = SecretMap::from([("token".to_string(), secret.to_string())]);
+        for vrl in [
+            r#".n = to_int!(get_secret("token"))"#,
+            r#".t = parse_timestamp!(get_secret("token"), "%Y-%m-%d")"#,
+            r#"assert!(false, message: encode_json(get_secret("token")))"#,
+        ] {
+            let program = compile_vrl_program(vrl).expect("compiles");
+            let error = execute_vrl_on_event(&program, r#"{"message":"seed"}"#, &secrets)
+                .result
+                .expect_err("the program fails");
+            assert!(!error.contains("first"), "{vrl}: {error}");
+            assert!(!error.contains("second"), "{vrl}: {error}");
+        }
+        for form in quoted_forms(secret) {
+            let error = redact_secrets(&format!("bad \"{form}\""), [&secrets, &SecretMap::new()]);
+            assert_eq!(error, format!("bad \"{REDACTED_SECRET}\""));
         }
     }
 

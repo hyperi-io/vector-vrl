@@ -70,7 +70,7 @@ What one input came out as. `execute_vrl`, `execute_vrl_with_secrets` and `Vecto
 | `original` | `str \| None` | `None` | the input string |
 | `secrets` | `dict[str, str] \| None` | set by `execute_vrl_with_secrets` alone | the same |
 
-The status sits beside the events, never among their fields, so an event with an `error` or `ok` field of its own comes back whole. The attributes are read-only, two results are equal when all five match, and a result can be pickled. `repr()` shows the secret names and hides their values.
+The status sits beside the events, never among their fields, so an event with an `error` or `ok` field of its own comes back whole. The attributes are read-only, two results are equal when all five match, and a result can be pickled. `repr()` hides the values in `secrets`. A value the program copied into an event still shows there, and a pickle holds every value in the clear.
 
 ### The events
 

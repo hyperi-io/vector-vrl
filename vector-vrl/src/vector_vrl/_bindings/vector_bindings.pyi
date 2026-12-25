@@ -53,6 +53,9 @@ class EventResult:
     and `error` and `original` (the input) are set. An `ok` result with no
     events is a program that set the event to an empty array. `secrets` is set
     by `execute_vrl_with_secrets` alone, and the repr hides its values.
+
+    The constructor raises ValueError for an `ok` result with an error, or a
+    failed one with no error or with events.
     """
 
     def __init__(

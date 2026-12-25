@@ -4,6 +4,7 @@ get_vrl_performance's event-count cap.
 No mocks - every case here executes the real compiled bindings.
 """
 
+import gc
 import itertools
 import json
 import pickle
@@ -11,6 +12,7 @@ import subprocess
 import sys
 import threading
 import time
+import weakref
 
 import pytest
 
@@ -20,6 +22,7 @@ pytest.importorskip(
 )
 
 from vector_vrl._bindings import (  # noqa: E402
+    EventResult,
     Vector,
     execute_vrl,
     execute_vrl_with_secrets,
@@ -252,7 +255,7 @@ class TestEventResult:
         logs = ['{"n": 2}', '{"n": "x"}', '{"n": 0}', '{"n": 1}']
         vrl = (
             "count = to_int!(.n)\n"
-            'if count == 2 { . = [{"i": 1}, {"i": 2}] }\n'
+            'if count == 2 { . = [{"i": 1}, {"i": 2}, {"i": 3}] }\n'
             "if count == 0 { . = [] }"
         )
         pipeline = _initialized_vector()
@@ -261,7 +264,7 @@ class TestEventResult:
 
         assert [r.ok for r in results] == [True, False, True, True]
         assert [r.events for r in results] == [
-            [{"i": 1}, {"i": 2}],
+            [{"i": 1}, {"i": 2}, {"i": 3}],
             [],
             [],
             [{"n": 1}],
@@ -270,25 +273,60 @@ class TestEventResult:
         assert stats["inputs"] == 4
         assert stats["events_processed"] == 3
         assert stats["errors"] == 1
-        assert stats["events_emitted"] == 3
+        assert stats["events_emitted"] == 4
 
+    @pytest.mark.parametrize("protocol", range(pickle.HIGHEST_PROTOCOL + 1))
     @pytest.mark.parametrize("vrl", [". = .", "abort"], ids=["ok", "failed"])
-    def test_a_result_survives_pickling(self, vrl):
+    def test_a_result_survives_pickling(self, vrl, protocol):
         (result,) = execute_vrl_with_secrets(vrl, ['{"a": 1}'], {"token": "hunter2"})
 
-        restored = pickle.loads(pickle.dumps(result))  # noqa: S301 - our own bytes
+        restored = pickle.loads(pickle.dumps(result, protocol))  # noqa: S301 - our own bytes
 
         assert restored == result
         assert restored.secrets == {"token": "hunter2"}
 
-    def test_results_differ_when_any_part_differs(self):
-        (one,) = execute_vrl(".x = 1", ["{}"])
-        (two,) = execute_vrl(".x = 2", ["{}"])
-        (again,) = execute_vrl(".x = 1", ["{}"])
+    @pytest.mark.parametrize(
+        "other",
+        [
+            (True, [{"x": 2}], None, None, {"k": "v"}),
+            (True, [{"x": 1}], None, "in", {"k": "v"}),
+            (True, [{"x": 1}], None, None, {"k": "w"}),
+            (True, [{"x": 1}], None, None, None),
+            (False, [], "why", None, {"k": "v"}),
+        ],
+        ids=["events", "original", "a_secret", "no_secrets", "ok_and_error"],
+    )
+    def test_results_differ_when_any_part_differs(self, other):
+        parts = (True, [{"x": 1}], None, None, {"k": "v"})
 
-        assert one == again
-        assert one != two
-        assert one != {"x": 1}
+        assert EventResult(*parts) == EventResult(*parts)
+        assert EventResult(*parts) != EventResult(*other)
+        assert EventResult(False, [], "a") != EventResult(False, [], "b")
+        assert EventResult(*parts) != {"x": 1}
+
+    @pytest.mark.parametrize(
+        "parts",
+        [(True, [], "why"), (False, []), (False, [{"x": 1}], "why")],
+        ids=["ok_with_an_error", "failed_with_no_error", "failed_with_events"],
+    )
+    def test_the_constructor_rejects_parts_that_disagree(self, parts):
+        with pytest.raises(ValueError, match="an ok result has no error"):
+            EventResult(*parts)
+
+    def test_a_result_its_own_events_hold_is_collected(self):
+        class Marker:
+            pass
+
+        marker = Marker()
+        gone = weakref.ref(marker)
+        (result,) = execute_vrl(".x = 1", ["{}"])
+        result.events[0]["result"] = result
+        result.events[0]["marker"] = marker
+
+        del result, marker
+        gc.collect()
+
+        assert gone() is None
 
     @pytest.mark.parametrize("name", ["ok", "events", "error", "original", "secrets"])
     def test_an_attribute_is_read_only(self, name):

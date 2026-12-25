@@ -415,7 +415,7 @@ fn check_event(event: &Value, element: Option<usize>) -> Result<(), String> {
 }
 
 /// What a secret's value becomes in an event's error text.
-const REDACTED_SECRET: &str = "<redacted secret>";
+pub(crate) const REDACTED_SECRET: &str = "[CREDENTIAL_FIELD_REDACTED]";
 
 /// The forms an error can quote `value` in: as it is, as Rust's `Debug` escapes
 /// it, and as VRL's own `Display` does.
@@ -1373,7 +1373,10 @@ mod tests {
                 .result
                 .expect_err("the value is not an integer or a timestamp");
             assert!(!error.contains("hunter2"), "{vrl}: {error}");
-            assert!(error.contains(REDACTED_SECRET), "{vrl}: {error}");
+            assert!(
+                error.contains("[CREDENTIAL_FIELD_REDACTED]"),
+                "{vrl}: {error}"
+            );
             assert!(!error.contains("-and-more"), "{vrl}: {error}");
         }
     }

@@ -73,6 +73,11 @@ class RobustBuildSystem:
 
             # Stage 2: Vector bindings
             bindings_result = self.core_builder.build_vector_bindings(vector_result)
+            if not bindings_result.success:
+                if bindings_result.error_type == ErrorType.UPSTREAM_COMPILE:
+                    continue  # Try older version
+                else:
+                    break  # Code issue
 
             # Stage 3: Python bindings
             python_result = self.core_builder.build_python_layer(

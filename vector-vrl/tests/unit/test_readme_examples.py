@@ -13,6 +13,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.bindings import require_bindings
+
 PACKAGE_README = Path(__file__).parent.parent.parent / "README.md"
 ROOT_README = PACKAGE_README.parent.parent / "README.md"
 
@@ -41,5 +43,6 @@ def test_readme_block_runs(name: str, source: str):
     # `>>>` blocks are transcripts of a session, not a script to execute.
     if source.lstrip().startswith(">>>"):
         pytest.skip("doctest-style transcript, not a runnable block")
+    require_bindings()
     compile(source, name, "exec")
     exec(source, {"__name__": "__readme__"})  # noqa: S102 - running our own docs

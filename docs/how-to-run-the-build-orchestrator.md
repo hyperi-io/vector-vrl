@@ -37,7 +37,7 @@ The steps in the figure, as `build/` runs them:
 - Build crate runs `cargo build --lib` in `vector-bindings/`.
 - maturin develop runs `uv run maturin develop` in `vector-vrl/`, then checks that the package imports and runs VRL. maturin must be on PATH, because it isn't one of the project's dependencies.
 
-A download failure, or a failure the build log classes as an upstream compile error, moves on to the older release. Any other failure stops the run, because the problem is in this repo, not upstream. A failed crate build doesn't stop it on its own: the `maturin develop` result decides. Exit code is 0 on success, 1 on failure.
+A download failure, or a failure the build log classes as an upstream compile error, moves on to the older release. Any other failure stops the run, because the problem is in this repo, not upstream. That holds for the crate build, so `maturin develop` runs only after the crate builds. Exit code is 0 on success, 1 on failure.
 
 The three build steps are each killed after 10 minutes with no output, 15 minutes with no build-progress line, or 30 minutes in one compile phase.
 

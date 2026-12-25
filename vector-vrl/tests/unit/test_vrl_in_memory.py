@@ -9,21 +9,19 @@ import sys
 import unittest
 from pathlib import Path
 
-# Add vector_vrl to path
-sys.path.insert(0, str(Path(__file__).parent.parent.parent / "src"))
+# The package root and src, so running this file as a script finds both.
+_ROOT = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(_ROOT), str(_ROOT / "src")]
 
-try:
-    from vector_vrl._bindings import (
-        execute_vrl,
-        get_vrl_performance,
-        validate_vrl,
-    )
+from tests.bindings import require_bindings  # noqa: E402
 
-    HAS_VRL_BINDINGS = True
-except ImportError as e:
-    print(f"VRL bindings not available: {e}")
-    print("Run: cd vector-bindings && maturin develop")
-    HAS_VRL_BINDINGS = False
+require_bindings()
+
+from vector_vrl._bindings import (  # noqa: E402
+    execute_vrl,
+    get_vrl_performance,
+    validate_vrl,
+)
 
 
 def one_event_each(vrl_code: str, logs: list[str]) -> list[dict]:
@@ -43,9 +41,6 @@ class TestVRLInMemory(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        if not HAS_VRL_BINDINGS:
-            raise unittest.SkipTest("VRL bindings not available")
-
         cls.vrl_dir = Path(__file__).parent.parent / "vrl"
         if not cls.vrl_dir.exists():
             raise unittest.SkipTest(f"VRL test files not found at {cls.vrl_dir}")
@@ -308,11 +303,6 @@ class TestVRLInMemory(unittest.TestCase):
 class TestVRLEdgeCasesInMemory(unittest.TestCase):
     """Test edge cases with in-memory VRL execution"""
 
-    @classmethod
-    def setUpClass(cls):
-        if not HAS_VRL_BINDINGS:
-            raise unittest.SkipTest("VRL bindings not available")
-
     def test_empty_input(self):
         """Test handling of empty input"""
         vrl_code = ".processed = true"
@@ -365,11 +355,6 @@ class TestVRLEdgeCasesInMemory(unittest.TestCase):
 
 def run_tests():
     """Run all in-memory VRL tests"""
-    if not HAS_VRL_BINDINGS:
-        print("Cannot run tests - VRL bindings not available")
-        print("Build bindings with: cd vector-bindings && maturin develop")
-        return 1
-
     print("Running In-Memory VRL Tests")
     print("=" * 60)
     print("Using: Real Vector VRL runtime via Rust bindings")

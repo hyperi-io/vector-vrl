@@ -16,7 +16,10 @@ from pathlib import Path
 
 import pytest
 
+from tests.bindings import require_bindings
 from vector_vrl import validate_vrl
+
+require_bindings()
 
 TABLE = Path(__file__).parent.parent / "data" / "vector_vrl_functions.tsv"
 

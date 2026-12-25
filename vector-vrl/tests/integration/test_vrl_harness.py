@@ -22,9 +22,13 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests.bindings import require_bindings
+
 pytestmark = pytest.mark.integration
 
-vector_bindings = pytest.importorskip("vector_vrl._bindings")
+require_bindings()
+
+from vector_vrl import _bindings as vector_bindings  # noqa: E402
 
 
 def _run_vector_unit_tests(

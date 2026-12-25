@@ -17,9 +17,13 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests.bindings import require_bindings
+
 pytestmark = pytest.mark.e2e
 
-vector_bindings = pytest.importorskip("vector_vrl._bindings")
+require_bindings()
+
+from vector_vrl import _bindings as vector_bindings  # noqa: E402
 
 PIPELINE_VRL = """
 parsed, err = parse_json(.message)

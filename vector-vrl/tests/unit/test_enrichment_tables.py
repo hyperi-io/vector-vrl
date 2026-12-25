@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.bindings import require_bindings
 from vector_vrl import (
     clear_enrichment_tables,
     execute_vrl,
@@ -15,6 +16,8 @@ from vector_vrl import (
     register_enrichment_table,
     validate_vrl,
 )
+
+require_bindings()
 
 USERS = "id,name,team\n1,Bob,red\n2,Fred,blue\n3,Alice,red\n"
 SEED = ['{"message":"seed"}']

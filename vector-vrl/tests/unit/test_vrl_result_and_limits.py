@@ -16,10 +16,9 @@ import weakref
 
 import pytest
 
-pytest.importorskip(
-    "vector_vrl._bindings",
-    reason="compiled PyO3 bindings not built - run: cd vector-bindings && maturin develop --release",
-)
+from tests.bindings import require_bindings
+
+require_bindings()
 
 from vector_vrl._bindings import (  # noqa: E402
     EventResult,

@@ -80,10 +80,12 @@ To publish `vector-vrl` to PyPI, push to `main` with a `Release: true` trailer o
 
 No mocks. Tests run against the compiled bindings or a `vector` subprocess, never a stub. For bindings coverage, the model to copy is `vector-vrl/tests/unit/test_vector_class.py`, which asserts observed behaviour through the compiled extension. [vector-vrl/tests/README.md](vector-vrl/tests/README.md) maps the suite.
 
-A test that needs the compiled `.so` should skip cleanly without it:
+A test that needs the compiled `.so` calls this, at module level or in the test. It skips without the extension and fails under `$CI`:
 
 ```python
-pytest.importorskip("vector_vrl._bindings")
+from tests.bindings import require_bindings
+
+require_bindings()
 ```
 
 ## Security disclosures
@@ -123,7 +125,7 @@ The narrower targets are `quality-rust`, `quality-python`, `test-rust` and `test
 
 A local passing run can mislead three ways, all silent:
 
-- The gitignored `.so` under `vector-vrl/src/vector_vrl/_bindings/` isn't rebuilt when the Rust changes, and tests needing it `importorskip` out of the run when it's missing.
+- The gitignored `.so` under `vector-vrl/src/vector_vrl/_bindings/` isn't rebuilt when the Rust changes, and tests needing it skip when it's missing. Under `$CI` that's a failure.
 - Tests using the `vector_runner` fixture fall back from a local binary to docker to a skip, and the integration tests skip with no `vector` on PATH. Under `$CI` either skip is a failure, and CI installs the version pinned in `vector-vrl/tests/conftest.py`.
 - The wheel smoke check skips the cross-built macOS x86_64 leg.
 
@@ -133,7 +135,7 @@ Detail: [docs/how-to-build-and-test.md](docs/how-to-build-and-test.md).
 
 | Don't | Do | Why |
 |---|---|---|
-| Edit `lib.rs`, then run the Python tests | `maturin develop --release` in `vector-bindings/` first | The tree's `.so` is stale and gives the old behaviour with no warning |
+| Edit `lib.rs`, then run the Python tests | `maturin develop --release` in `vector-vrl/` first | The tree's `.so` is stale and gives the old behaviour with no warning |
 | `pip install .` in `vector-vrl/` | `maturin build --release` | `manifest-path` points at `../vector-bindings/Cargo.toml`, so installing compiles the crate |
 | A bare `uvx hyperi-ci` at the root | The `make` targets | It resolves pytest against PATH, not the component's venv. Dies on `unrecognized arguments: --cov=...`, or reports 0% from the wrong directory |
 | A Python fenced block in either README as illustration | Runnable code | `vector-vrl/tests/unit/test_readme_examples.py` executes every Python block in both READMEs, skipping `>>>` transcripts |

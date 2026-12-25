@@ -8,21 +8,19 @@ import json
 import sys
 from pathlib import Path
 
-import pytest
+# The package root and src, so running this file as a script finds both.
+_ROOT = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(_ROOT), str(_ROOT / "src")]
 
-# Add vector_vrl to path
-sys.path.insert(0, str(Path(__file__).parent.parent.parent / "src"))
+from tests.bindings import require_bindings  # noqa: E402
 
-# pytest re-raises SystemExit as fatal rather than a per-module collection
-# error, so a bare sys.exit() here would take down the whole session when
-# the compiled bindings aren't built. importorskip skips just this module.
-pytest.importorskip(
-    "vector_vrl._bindings",
-    reason="compiled PyO3 bindings not built - run: cd vector-bindings && .venv/bin/maturin develop --release",
+require_bindings()
+
+from vector_vrl._bindings import (  # noqa: E402
+    execute_vrl,
+    get_vrl_performance,
+    validate_vrl,
 )
-from vector_vrl._bindings import execute_vrl, get_vrl_performance, validate_vrl
-
-HAS_BINDINGS = True
 
 
 def one_event_each(vrl_code: str, logs: list[str]) -> list[dict]:
@@ -201,10 +199,6 @@ def test_error_handling():
 
 def run_all_tests():
     """Run all tests"""
-    if not HAS_BINDINGS:
-        print("Bindings not available")
-        return False
-
     print("=" * 60)
     print("Native VRL Execution Tests")
     print("=" * 60)

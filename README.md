@@ -38,7 +38,7 @@ if err == null {
 """
 
 execute_vrl(vrl, ['{"message": "{\\"level\\": \\"info\\"}"}'])
-# [{'level': 'info', 'message': '{"level": "info"}'}]
+# [EventResult(ok=True, events=[{'level': 'info', 'message': '{"level": "info"}'}], error=None, original=None)]
 
 validate_vrl(vrl).success
 # True
@@ -75,7 +75,7 @@ A Vector config gets checked at two levels, and the difference matters. `validat
 
 `validate_config_with_vector` runs `vector validate --no-environment` and checks the lot: wiring, component options, and the VRL the in-process check leaves unchecked. It needs Vector installed, and it's one-shot. Vector exits as soon as it has answered, never running as a daemon and never moving data.
 
-Exact signatures, return shapes, and the rough edges worth knowing (nested objects come back as JSON strings, a per-event runtime error replaces that event's dict) are in [docs/reference-python-api.md](docs/reference-python-api.md).
+Exact signatures, return shapes, and the rough edges worth knowing (nested objects come back as JSON strings, a failed event has `ok=False` and its `error`) are in [docs/reference-python-api.md](docs/reference-python-api.md).
 
 ## Documentation
 

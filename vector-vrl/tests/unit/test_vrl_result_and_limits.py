@@ -1,16 +1,18 @@
-"""Edge cases outside the happy path: VrlResult immutability/repr, and
+"""Result shapes and limits: VrlResult, the per-input EventResult, and
 get_vrl_performance's event-count cap.
 
 No mocks - every case here executes the real compiled bindings.
 """
 
-from __future__ import annotations
-
+import gc
 import itertools
+import json
+import pickle
 import subprocess
 import sys
 import threading
 import time
+import weakref
 
 import pytest
 
@@ -19,6 +21,7 @@ from tests.bindings import require_bindings
 require_bindings()
 
 from vector_vrl._bindings import (  # noqa: E402
+    EventResult,
     Vector,
     execute_vrl,
     execute_vrl_with_secrets,
@@ -62,8 +65,8 @@ class TestVrlResultImmutability:
             result.error_type = "tampered"  # ty: ignore[invalid-assignment]
 
     def test_repr_on_success(self):
-        """repr() is Rust's derived Debug format, not Python-native - lowercase
-        `true` and `Some(...)` wrapping an Option, not `True`/a bare string."""
+        """repr() writes values as Rust does, `true` and `Some(...)`, and leaves out
+        `error_type`."""
         ok = validate_vrl(".x = 1")
         assert (
             repr(ok)
@@ -116,9 +119,10 @@ class TestEventsTheVrlEngineMustNotMangle:
 
         infinite, finite = execute_vrl(".x = parse_float!(.message)", events)
 
-        assert infinite["original"] == events[0]
-        assert "`.x` is an infinite float" in infinite["error"]
-        assert finite == {"message": "2.5", "x": 2.5}
+        assert not infinite.ok
+        assert infinite.original == events[0]
+        assert "`.x` is an infinite float" in (infinite.error or "")
+        assert finite.events == [{"message": "2.5", "x": 2.5}]
 
     def test_an_infinite_float_counts_as_an_error_in_the_pipeline_stats(self):
         pipeline = Vector({})
@@ -137,20 +141,21 @@ class TestEventsTheVrlEngineMustNotMangle:
             '.n = {"a": [1.5, parse_float!("1e999")]}', ['{"message": "m"}']
         )
 
-        assert "`.n.a[1]` is an infinite float" in result["error"]
+        assert "`.n.a[1]` is an infinite float" in (result.error or "")
 
     @pytest.mark.parametrize(
         ("vrl", "kind"),
-        [(". = [1, 2]", "array"), ('. = "value"', "string")],
-        ids=["array", "string"],
+        [('. = "value"', "string"), (". = 3", "integer"), (". = null", "null")],
+        ids=["string", "integer", "null"],
     )
-    def test_a_non_object_event_fails_instead_of_coming_back_empty(self, vrl, kind):
+    def test_a_scalar_event_fails_instead_of_coming_back_empty(self, vrl, kind):
         pipeline = Vector({})
         pipeline.initialize()
 
         (result,) = pipeline.process_logs(['{"message": "m"}'], vrl)
 
-        assert f"replaced the event with a value of type {kind}" in result["error"]
+        error = result.error or ""
+        assert f"replaced the event with a value of type {kind}" in error
         stats = pipeline.get_stats()
         assert (stats["events_processed"], stats["errors"]) == (0, 1)
 
@@ -167,9 +172,177 @@ class TestEventsTheVrlEngineMustNotMangle:
         (result,) = execute_vrl(".seen = true", [event])
 
         if isinstance(outcome, str):
-            assert outcome in result["error"]
+            assert outcome in (result.error or "")
         else:
-            assert result == {"id": outcome, "seen": True}
+            assert result.events == [{"id": outcome, "seen": True}]
+
+
+def _through_every_entry_point(vrl: str, logs: list[str]) -> list:
+    """The results of `execute_vrl`, checked to match the other two entry points."""
+    results = execute_vrl(vrl, logs)
+    assert _initialized_vector().process_logs(logs, vrl) == results
+    with_secrets = execute_vrl_with_secrets(vrl, logs)
+    assert [(r.ok, r.events, r.error, r.original) for r in with_secrets] == [
+        (r.ok, r.events, r.error, r.original) for r in results
+    ]
+    assert [r.secrets for r in results] == [None] * len(logs)
+    assert [r.secrets for r in with_secrets] == [{}] * len(logs)
+    return results
+
+
+class TestEventResult:
+    """One result per input, with the status apart from the event's own fields."""
+
+    def test_an_event_with_its_own_status_fields_comes_back_whole(self):
+        event = {"error": "disk full", "ok": False, "events": 3, "original": "x"}
+
+        (result,) = _through_every_entry_point(".seen = true", [json.dumps(event)])
+
+        assert (result.ok, result.error, result.original) == (True, None, None)
+        assert result.events == [{**event, "seen": True}]
+
+    @pytest.mark.parametrize(
+        ("vrl", "events"),
+        [
+            (
+                ". = unnest!(.list)",
+                [
+                    {"id": 7, "list": '{"a":1}'},
+                    {"id": 7, "list": '{"a":2}'},
+                ],
+            ),
+            (". = .list", [{"a": 1}, {"a": 2}]),
+            (
+                '. = [1, "two", null, [3]]',
+                [
+                    {"message": 1},
+                    {"message": "two"},
+                    {"message": None},
+                    {"message": "[3]"},
+                ],
+            ),
+            (". = []", []),
+        ],
+        ids=["unnest", "objects", "non_objects", "empty"],
+    )
+    def test_an_array_root_is_one_event_per_element(self, vrl, events):
+        log = json.dumps({"id": 7, "list": [{"a": 1}, {"a": 2}]})
+
+        (result,) = _through_every_entry_point(vrl, [log])
+
+        assert (result.ok, result.error, result.original) == (True, None, None)
+        assert result.events == events
+
+    @pytest.mark.parametrize(
+        ("vrl", "error"),
+        [
+            ("abort", "VRL aborted"),
+            ('.seen = true\nabort "not wanted"', "not wanted"),
+            ('. = [{"a": 1}, {"x": parse_float!("1e999")}]', "`[1].x`"),
+        ],
+        ids=["abort", "abort_with_message", "one_bad_element"],
+    )
+    def test_an_input_that_is_not_ok_has_no_events(self, vrl, error):
+        log = '{"message": "m"}'
+
+        (result,) = _through_every_entry_point(vrl, [log])
+
+        assert (result.ok, result.events, result.original) == (False, [], log)
+        assert error in result.error
+
+    def test_results_keep_input_order_and_count_apart_from_events(self):
+        logs = ['{"n": 2}', '{"n": "x"}', '{"n": 0}', '{"n": 1}']
+        vrl = (
+            "count = to_int!(.n)\n"
+            'if count == 2 { . = [{"i": 1}, {"i": 2}, {"i": 3}] }\n'
+            "if count == 0 { . = [] }"
+        )
+        pipeline = _initialized_vector()
+
+        results = pipeline.process_logs(logs, vrl)
+
+        assert [r.ok for r in results] == [True, False, True, True]
+        assert [r.events for r in results] == [
+            [{"i": 1}, {"i": 2}, {"i": 3}],
+            [],
+            [],
+            [{"n": 1}],
+        ]
+        stats = pipeline.get_stats()
+        assert stats["inputs"] == 4
+        assert stats["events_processed"] == 3
+        assert stats["errors"] == 1
+        assert stats["events_emitted"] == 4
+
+    @pytest.mark.parametrize("protocol", range(pickle.HIGHEST_PROTOCOL + 1))
+    @pytest.mark.parametrize("vrl", [". = .", "abort"], ids=["ok", "failed"])
+    def test_a_result_survives_pickling(self, vrl, protocol):
+        (result,) = execute_vrl_with_secrets(vrl, ['{"a": 1}'], {"token": "hunter2"})
+
+        restored = pickle.loads(pickle.dumps(result, protocol))  # noqa: S301 - our own bytes
+
+        assert restored == result
+        assert restored.secrets == {"token": "hunter2"}
+
+    @pytest.mark.parametrize(
+        "other",
+        [
+            (True, [{"x": 2}], None, None, {"k": "v"}),
+            (True, [{"x": 1}], None, "in", {"k": "v"}),
+            (True, [{"x": 1}], None, None, {"k": "w"}),
+            (True, [{"x": 1}], None, None, None),
+            (False, [], "why", None, {"k": "v"}),
+        ],
+        ids=["events", "original", "a_secret", "no_secrets", "ok_and_error"],
+    )
+    def test_results_differ_when_any_part_differs(self, other):
+        parts = (True, [{"x": 1}], None, None, {"k": "v"})
+
+        assert EventResult(*parts) == EventResult(*parts)
+        assert EventResult(*parts) != EventResult(*other)
+        assert EventResult(False, [], "a") != EventResult(False, [], "b")
+        assert EventResult(*parts) != {"x": 1}
+
+    @pytest.mark.parametrize(
+        "parts",
+        [(True, [], "why"), (False, []), (False, [{"x": 1}], "why")],
+        ids=["ok_with_an_error", "failed_with_no_error", "failed_with_events"],
+    )
+    def test_the_constructor_rejects_parts_that_disagree(self, parts):
+        with pytest.raises(ValueError, match="an ok result has no error"):
+            EventResult(*parts)
+
+    def test_a_result_its_own_events_hold_is_collected(self):
+        class Marker:
+            pass
+
+        marker = Marker()
+        gone = weakref.ref(marker)
+        (result,) = execute_vrl(".x = 1", ["{}"])
+        result.events[0]["result"] = result
+        result.events[0]["marker"] = marker
+
+        del result, marker
+        gc.collect()
+
+        assert gone() is None
+
+    @pytest.mark.parametrize("name", ["ok", "events", "error", "original", "secrets"])
+    def test_an_attribute_is_read_only(self, name):
+        (result,) = execute_vrl(".x = 1", ["{}"])
+
+        with pytest.raises(AttributeError):
+            setattr(result, name, None)
+
+    def test_repr_shows_the_parts_and_hides_secret_values(self):
+        (plain,) = execute_vrl(".x = 1", ["{}"])
+        (secret,) = execute_vrl_with_secrets(".x = 1", ["{}"], {"token": "hunter2"})
+
+        assert repr(plain) == (
+            "EventResult(ok=True, events=[{'x': 1}], error=None, original=None)"
+        )
+        assert "'token'" in repr(secret)
+        assert "hunter2" not in repr(secret)
 
 
 def _longest_stall_of_another_thread(call) -> tuple[float, float]:
@@ -297,7 +470,7 @@ class TestCallerStack:
             "def work():\n"
             f"    source = '.x = ' + {vrl!r}\n"
             "    outcome.append(validate_vrl(source).success)\n"
-            "    outcome.append('x' in execute_vrl(source, ['{}'])[0])\n"
+            "    outcome.append('x' in execute_vrl(source, ['{}'])[0].events[0])\n"
             "thread = threading.Thread(target=work)\n"
             "thread.start()\n"
             "thread.join()\n"

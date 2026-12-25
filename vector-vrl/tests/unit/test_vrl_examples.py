@@ -40,9 +40,8 @@ def _needs_upstream_files(example: dict) -> bool:
     return any(marker in example["source"] for marker in NEEDS_UPSTREAM_FILES)
 
 
-# Examples whose program replaces the event with an array, which Vector splits
-# into several events. execute_vrl returns one dict per input, so that event
-# fails with an error naming the array rather than coming back empty.
+# Examples whose program replaces the event with an array, one event per element,
+# so their upstream value is the list of events rather than a return value.
 SPLITS_THE_EVENT = ("unnest",)
 
 
@@ -90,19 +89,18 @@ def _run(example: dict) -> tuple[str, object]:
     wrapped = f".__result = {source}"
 
     if validate_vrl(wrapped).success:
-        events = execute_vrl(wrapped, [_seed(example)])
-        out = events[0]
-        if "error" in out and "__result" not in out:
-            return "error", out["error"]
-        return "value", out.get("__result")
+        (result,) = execute_vrl(wrapped, [_seed(example)])
+        if not result.ok:
+            return "error", result.error
+        return "value", result.events[0].get("__result")
 
     if not validate_vrl(source).success:
         return "compile_fail", validate_vrl(source).error
 
-    out = execute_vrl(source, [_seed(example)])[0]
-    if "error" in out:
-        return "error", out["error"]
-    return "ran", out
+    (result,) = execute_vrl(source, [_seed(example)])
+    if not result.ok:
+        return "error", result.error
+    return "ran", result.events
 
 
 @pytest.mark.parametrize(
@@ -111,6 +109,16 @@ def _run(example: dict) -> tuple[str, object]:
     ids=[f"{e['function']}-{i}" for i, e in enumerate(RUNNABLE)],
 )
 def test_upstream_example(example: dict):
+    if example["function"] in SPLITS_THE_EVENT:
+        (result,) = execute_vrl(example["source"], [_seed(example)])
+        assert result.ok, result.error
+        events = [
+            {key: _normalise(value) for key, value in event.items()}
+            for event in result.events
+        ]
+        assert events == json.loads(example["ok"])
+        return
+
     outcome, value = _run(example)
 
     if example["function"] in GATED:
@@ -124,11 +132,6 @@ def test_upstream_example(example: dict):
         assert outcome in ("error", "compile_fail"), (
             f"upstream expects this to fail: {example['err']}"
         )
-        return
-
-    if example["function"] in SPLITS_THE_EVENT:
-        assert outcome == "error", f"expected the array event to fail: {value}"
-        assert "value of type array" in str(value)
         return
 
     assert outcome != "compile_fail", f"upstream example does not compile: {value}"

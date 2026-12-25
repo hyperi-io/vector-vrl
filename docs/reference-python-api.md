@@ -7,7 +7,7 @@ when called.
 Two import paths, same objects:
 
 ```python
-from vector_vrl import execute_vrl, validate_vrl, get_vrl_performance, Vector, VrlResult
+from vector_vrl import execute_vrl, validate_vrl, get_vrl_performance, EventResult, Vector, VrlResult
 from vector_vrl._bindings import execute_vrl   # equivalent
 ```
 
@@ -21,17 +21,15 @@ vector_vrl.get_bindings_info()
 
 `source` is `bundled` or `none`.
 
-Every call that compiles or runs VRL releases the GIL while the VRL compiles and runs, so other Python threads keep running. Converting the Python arguments and building the returned dicts hold it. Several threads may share one `Vector`: each `process_logs` call adds its counts to `get_stats()`.
+Every call that compiles or runs VRL releases the GIL while the VRL compiles and runs, so other Python threads keep running. Converting the Python arguments and building the returned results hold it. Several threads may share one `Vector`: each `process_logs` call adds its counts to `get_stats()`.
 
 ## execute_vrl
 
 ```python
-execute_vrl(vrl_code: str, input_data: list[str], secrets: dict[str, str] | None = None) -> list[dict]
+execute_vrl(vrl_code: str, input_data: list[str], secrets: dict[str, str] | None = None) -> list[EventResult]
 ```
 
-Compiles `vrl_code` once, then runs it over every string in `input_data`.
-Returns one dict per input, in order. An empty input list returns an empty
-list.
+Compiles `vrl_code` once, then runs it over every string in `input_data`. Returns one [`EventResult`](#eventresult) per input, in input order. An empty input list returns an empty list.
 
 `secrets` seeds every event's secret store before the program runs - see
 [Event secrets](#event-secrets). Omit it and each event starts with none.
@@ -42,7 +40,7 @@ errors are per-event and do not raise, see below.
 
 ```python
 >>> execute_vrl('.level = upcase!(.level)', ['{"level": "info"}'])
-[{'level': 'INFO'}]
+[EventResult(ok=True, events=[{'level': 'INFO'}], error=None, original=None)]
 ```
 
 ### How input is parsed
@@ -50,9 +48,9 @@ errors are per-event and do not raise, see below.
 If the string starts with `{`, after any leading whitespace, it is parsed as JSON. Anything else, and any string that starts with `{` but fails to parse, is wrapped as `{"message": <the raw string>}`.
 
 ```python
->>> execute_vrl('.seen = true', ['hello world'])
+>>> execute_vrl('.seen = true', ['hello world'])[0].events
 [{'message': 'hello world', 'seen': True}]
->>> execute_vrl('.seen = true', ['{not json'])
+>>> execute_vrl('.seen = true', ['{not json'])[0].events
 [{'message': '{not json', 'seen': True}]
 ```
 
@@ -60,54 +58,72 @@ There is no way to tell "this was plain text" from "this was JSON with a
 message field" in the output. If that distinction matters, tag it in your
 VRL.
 
-### What comes back
+## EventResult
 
-The event's top-level fields, flattened into the dict. The VRL program's return value is discarded - what you get is the mutated event.
+What one input came out as. `execute_vrl`, `execute_vrl_with_secrets` and `Vector.process_logs` each return a list of them, one per input.
+
+| Attribute | Type | `ok` result | Failed or aborted |
+|---|---|---|---|
+| `ok` | `bool` | `True` | `False` |
+| `events` | `list[dict]` | the events the program left | `[]` |
+| `error` | `str \| None` | `None` | why it stopped |
+| `original` | `str \| None` | `None` | the input string |
+| `secrets` | `dict[str, str] \| None` | set by `execute_vrl_with_secrets` alone | the same |
+
+The status sits beside the events, never among their fields, so an event with an `error` or `ok` field of its own comes back whole. The attributes are read-only, two results are equal when all five match, and a result can be pickled. `repr()` hides the values in `secrets`. A value the program copied into an event still shows there, and a pickle holds every value in the clear.
+
+### The events
+
+Each event is a dict of the event's top-level fields after the program ran. The program's return value is discarded.
 
 Scalars arrive as native Python types. Nested objects and arrays arrive as
 JSON STRINGS, not as dicts and lists:
 
 ```python
 >>> r = execute_vrl('.obj = {"a": 1}\n.arr = [1,2]\n.n = 3\n.f = 1.5\n.b = true\n.nul = null', ['{"x":1}'])
->>> r[0]
-{'arr': '[1,2]', 'b': True, 'f': 1.5, 'n': 3, 'nul': None, 'obj': '{"a":1}', 'x': 1}
+>>> r[0].events
+[{'arr': '[1,2]', 'b': True, 'f': 1.5, 'n': 3, 'nul': None, 'obj': '{"a":1}', 'x': 1}]
 ```
 
 `json.loads` them yourself if you need the structure. Timestamps and regexes come back as strings as well.
 
-### Per-event errors
+### Array roots
 
-A VRL runtime error replaces that event's dict entirely. You get `error` and
-`original`, and NOT the event's fields:
+A program that sets the whole event to an array makes one event per element, as Vector's `remap` does. An element that isn't an object becomes the `message` field of its own event. An empty array gives an `ok` result with no events.
 
 ```python
->>> execute_vrl('.p = parse_json!(.message)', ['{"message":"nope"}'])
-[{'error': 'VRL error: function call error for "parse_json" at (5:26): unable to parse json: ...',
-  'original': '{"message":"nope"}'}]
+>>> execute_vrl('. = unnest!(.messages)', ['{"host":"a","messages":["one","two"]}'])[0].events
+[{'host': 'a', 'messages': 'one'}, {'host': 'a', 'messages': 'two'}]
+>>> execute_vrl('. = [1, "two"]', ['{}'])[0].events
+[{'message': 1}, {'message': 'two'}]
 ```
 
-Note there is no `success` key here. Detect failure with `"error" in result`. `Vector.process_logs` returns exactly this shape.
+### Failures and aborts
 
-A float that is infinite (`parse_float!("1e999")`) has no JSON form, so that
-event comes back as an `error` naming the field (``field `.x` is an infinite
-float``) rather than as a number.
+A runtime error doesn't raise. That input's result has `ok` False and no events:
 
-Three more shapes fail the event the same way rather than coming back wrong:
+```python
+>>> execute_vrl('.p = parse_json!(.message)', ['{"message":"nope"}'])[0]
+EventResult(ok=False, events=[], error='VRL error: function call error for "parse_json" at (5:26): unable to parse json: ...', original='{"message":"nope"}')
+```
 
+A program that runs `abort` gives `ok` False and no events too, with `error` starting `VRL aborted`. No event comes back, which is what Vector's `remap` does by default (`drop_on_abort`). To pass an aborted input on instead, use its `original`. Vector passes an event on after a runtime error by default (`drop_on_error` false), and `original` is how to do that too.
+
+These also fail the input, with `error` naming the cause:
+
+- A float that is infinite (`parse_float!("1e999")`), because it has no JSON form. The error names the field (``field `.x` is an infinite float``).
 - An event that nests arrays and objects more than 128 levels deep, the event
   itself being level 1, as `. = unflatten(.)` makes of a key with 200 dots.
-  The `error` names the first field past the limit (``field `.a.a...` nests
+  The error names the first field past the limit (``field `.a.a...` nests
   past the 128-level limit for an event``). Converting it would recurse once
   per level on the calling thread and could overflow that thread's stack.
-- A program that sets the whole event to something other than an object
-  (`. = [1, 2]`, `. = "text"`) has no dict to return. The `error` names the
-  type it was set to. Vector splits an event set to an array, as
-  `. = unnest(.messages)` does, into several events, and one input here
-  returns one dict, so that event fails as well.
+- A program that sets the whole event to something other than an object or an array (`. = "text"`, `. = 3`). The error names the type it was set to.
 - An input integer above `9223372036854775807` (`i64::MAX`) does not fit VRL's
-  integer. The `error` names the field instead of rounding it to a float. An
+  integer. The error names the field instead of rounding it to a float. An
   integer past `18446744073709551615` is parsed as a float before VRL sees it,
   so that range still arrives rounded.
+
+Where an array root has one element that hits the float or nesting limit, the whole input fails and the error names the element (``field `[1].x` ``).
 
 ## Event secrets
 
@@ -124,36 +140,37 @@ on every build:
 These match the semantics of Vector 0.58.0's functions. Secrets are a separate channel, and reach the event dict only where the program copies one into a field. A runtime error that quotes a secret's value, as `to_int!(get_secret("k"))` does, has `[CREDENTIAL_FIELD_REDACTED]` in its place.
 
 ```python
->>> execute_vrl('.k = get_secret("api_key")', ['{"x":1}'], {"api_key": "abc123"})
+>>> execute_vrl('.k = get_secret("api_key")', ['{"x":1}'], {"api_key": "abc123"})[0].events
 [{'k': 'abc123', 'x': 1}]
 ```
 
 ### execute_vrl_with_secrets
 
 ```python
-execute_vrl_with_secrets(vrl_code: str, input_data: list[str], secrets: dict[str, str] | None = None) -> list[dict]
+execute_vrl_with_secrets(vrl_code: str, input_data: list[str], secrets: dict[str, str] | None = None) -> list[EventResult]
 ```
 
-The same execution as `execute_vrl`. The return shape is the difference. Each entry is a dict of two keys: `event` is exactly what `execute_vrl` would have returned for that input, and `secrets` is the event's secret store after the program ran.
+The same execution as `execute_vrl`, with each result's `secrets` set to the input's secret store after the program ran.
 
 ```python
->>> execute_vrl_with_secrets('set_secret("token", "s3cr3t")', ['{"x":1}'])
-[{'event': {'x': 1}, 'secrets': {'token': 's3cr3t'}}]
+>>> r = execute_vrl_with_secrets('set_secret("token", "s3cr3t")', ['{"x":1}'])[0]
+>>> r.events, r.secrets
+([{'x': 1}], {'token': 's3cr3t'})
 ```
 
 Secrets are PER EVENT. Every input starts from the same `secrets` argument,
 so one event's `set_secret` is invisible to the next:
 
 ```python
->>> execute_vrl_with_secrets(
+>>> results = execute_vrl_with_secrets(
 ...     'if .n == 1 { set_secret("leak", "yes") }\n.seen = get_secret("leak")',
 ...     ['{"n":1}', '{"n":2}'],
 ... )
-[{'event': {'n': 1, 'seen': 'yes'}, 'secrets': {'leak': 'yes'}},
- {'event': {'n': 2, 'seen': None}, 'secrets': {}}]
+>>> [(r.events, r.secrets) for r in results]
+[([{'n': 1, 'seen': 'yes'}], {'leak': 'yes'}), ([{'n': 2, 'seen': None}], {})]
 ```
 
-An event that aborts still reports its secrets, as they stood when it failed, so `secrets` is populated even alongside an `error` event.
+An input that fails or aborts still reports its secrets, as they stood when it stopped.
 
 `Vector.process_logs` has no secrets surface: it seeds an empty store and
 discards whatever the program left behind.
@@ -186,16 +203,14 @@ Four read-only attributes:
 | `error` | `str \| None` | `None` | compiler message |
 | `error_type` | `str \| None` | `None` | `"compilation_error"` |
 
-`repr()` is Rust's derived `Debug` format, not Python-native - lowercase
-`true`/`false` and an `Option` wrapping (`Some("...")` or `None`), not a bare
-Python string:
+`repr()` shows `success`, `output` and `error`, and leaves out `error_type`, which `success` already settles. It writes the values as Rust does, not as Python does: lowercase `true`/`false`, and `Some("...")` or `None`.
 
 ```python
 >>> repr(validate_vrl('.level = upcase!(.level)'))
 'VrlResult(success=true, output=Some("VRL syntax valid"), error=None)'
 ```
 
-`validate_vrl` is the one function that returns it. `execute_vrl` returns dicts.
+`validate_vrl` is the one function that returns it. `execute_vrl` returns [`EventResult`](#eventresult).
 
 ## get_vrl_performance
 
@@ -243,7 +258,7 @@ The file is read here, so a bad table raises `ValueError` at registration rather
 
 ```python
 >>> register_enrichment_table("users", "file", "users.csv")
->>> execute_vrl('. = get_enrichment_table_record!("users", {"id": .id})', ['{"id": 2}'])
+>>> execute_vrl('. = get_enrichment_table_record!("users", {"id": .id})', ['{"id": 2}'])[0].events
 [{'id': '2', 'name': 'Fred', 'team': 'blue'}]
 ```
 
@@ -266,7 +281,7 @@ at compile time, so an unregistered one fails `validate_vrl` and raises from
 | `find_enrichment_table_records` | `[]` | every match, in file order |
 
 ```python
->>> execute_vrl('.r = find_enrichment_table_records!("users", {"team": "RED"}, select: ["name"], case_sensitive: false)', ['{}'])
+>>> execute_vrl('.r = find_enrichment_table_records!("users", {"team": "RED"}, select: ["name"], case_sensitive: false)', ['{}'])[0].events
 [{'r': '[{"name":"Bob"},{"name":"Alice"}]'}]
 ```
 
@@ -300,7 +315,7 @@ and `None` for a `geoip` table.
 ```python
 Vector(config: dict)
     .initialize() -> bool
-    .process_logs(logs: list[str], vrl_code: str) -> list[dict]
+    .process_logs(logs: list[str], vrl_code: str) -> list[EventResult]
     .get_stats() -> dict
 ```
 
@@ -323,42 +338,28 @@ floats, apostrophes. A value `json` cannot serialise raises `TypeError` or
 `initialize()` sets a flag and returns `True`. Calling `process_logs` first
 raises `RuntimeError("Vector not initialized")`.
 
-### process_logs return shape
+### What process_logs returns
 
-Identical to `execute_vrl` - both go through the same conversion in the
-crate. One dict per log, the event's fields flattened in:
-
-```python
-{'level': 'INFO'}
-```
-
-On a per-event runtime error, `error` and `original` replace the event's
-fields:
-
-```python
-{'error': 'VRL error: ...', 'original': '<the input string>'}
-```
-
-So `"error" in result` is the failure check, the same as `execute_vrl`. Uncompilable VRL raises `ValueError("VRL compilation failed: ...")` for the whole batch, the same as `execute_vrl`.
+The same as `execute_vrl`: one [`EventResult`](#eventresult) per log, in order. Uncompilable VRL raises `ValueError("VRL compilation failed: ...")` for the whole batch.
 
 ### get_stats
 
 ```python
-{'events_processed': 2, 'bytes_processed': 51, 'errors': 1, 'uptime_seconds': 0.31}
+{'inputs': 3, 'events_processed': 2, 'events_emitted': 5, 'bytes_processed': 51, 'errors': 1, 'uptime_seconds': 0.31}
 ```
 
 Accumulated counts since the most recent `initialize()`: calling `initialize()` again restarts the uptime clock and zeroes the counters, so the numbers always describe one run.
 
 | Key | Counts |
 |---|---|
-| `events_processed` | events `process_logs` transformed without a runtime error |
-| `errors` | events that hit a VRL runtime error |
-| `bytes_processed` | UTF-8 bytes of every input string handed to `process_logs`, failed events included |
+| `inputs` | logs handed to `process_logs` |
+| `events_processed` | inputs whose result is `ok` |
+| `events_emitted` | events in those results, which an array root makes more or fewer than the inputs |
+| `errors` | inputs whose result isn't `ok`, aborts included |
+| `bytes_processed` | UTF-8 bytes of every input string, failed inputs included |
 | `uptime_seconds` | seconds since `initialize()`, and `0.0` before it is called |
 
-Every event lands in exactly one of `events_processed` or `errors`, so the
-two sum to the number of events attempted. VRL that fails to COMPILE raises
-before any event is touched and moves no counter.
+Every input lands in exactly one of `events_processed` or `errors`, so the two sum to `inputs`. VRL that fails to COMPILE raises before any input is touched and moves no counter.
 
 `config` is still stored and never used - see the constraints above.
 
@@ -463,11 +464,11 @@ The bracket limit is tested in `vector-bindings/src/nesting.rs` and `vector-vrl/
 
 `vector_vrl.__all__` lists `THGPerformanceAssessor`, `THGMetrics`, `THGResult`, `quick_thg_assessment`, `assess_vrl_performance`, `execute_vector_pipeline`, `VectorTestRunner`, `ProductionPatterns`, `production_patterns`, and the `get_apache_combined` / `get_nginx_access` / `get_json_application` / `get_kubernetes_pods` / `get_docker_container` pattern helpers.
 
-These are a different thing to everything above. They shell out to a
-`vector` BINARY - the first `vector` on PATH, else `/usr/bin/vector`, or
-the path you pass - and `VectorTestRunner` raises `RuntimeError` at
-construction if no binary exists there. They do not use the compiled
-bindings, so neither VRL guard applies: the binary has Vector's whole function set, `http_request` and `get_env_var` included. Give them only VRL you trust.
+These are a different thing to everything above, and none of them uses the compiled bindings.
+
+`THGPerformanceAssessor`, `quick_thg_assessment`, `assess_vrl_performance`, `execute_vector_pipeline` and `VectorTestRunner` shell out to a `vector` BINARY - the first `vector` on PATH, else `/usr/bin/vector`, or the path you pass - and `VectorTestRunner` raises `RuntimeError` at construction if no binary exists there. Neither VRL guard applies to them: the binary has Vector's whole function set, `http_request` and `get_env_var` included. Give them only VRL you trust. `THGMetrics` and `THGResult` hold the assessor's results.
+
+`ProductionPatterns`, `production_patterns` and the `get_*` pattern helpers load Vector configs from YAML files in the package. They need PyYAML (`pip install vector-vrl[yaml]`) and no binary. `ProductionPatterns.benchmark_all_patterns` needs both, and a pattern it cannot run gets an `error` in its entry.
 
 `VectorTestRunner` feeds the logs to Vector on stdin and returns when Vector
 exits, so a run takes as long as the work. Its `timeout` (60 s by default)

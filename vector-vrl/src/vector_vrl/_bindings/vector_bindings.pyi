@@ -11,6 +11,7 @@ from, and a bare `str` or an iterator is rejected.
 from typing import Any, TypedDict
 
 __all__ = [
+    "EventResult",
     "Vector",
     "VrlResult",
     "__version__",
@@ -26,7 +27,9 @@ __all__ = [
 __version__: str
 
 class _VectorStats(TypedDict):
+    inputs: int
     events_processed: int
+    events_emitted: int
     bytes_processed: int
     errors: int
     uptime_seconds: float
@@ -43,9 +46,38 @@ class _EnrichmentTableInfo(TypedDict):
     path: str
     rows: int | None
 
-class _SecretsEntry(TypedDict):
-    event: dict[str, Any]
-    secrets: dict[str, str]
+class EventResult:
+    """What one input event came out as. Read-only, comparable and picklable.
+
+    `ok` is False when the program failed or aborted: `events` is then empty,
+    and `error` and `original` (the input) are set. An `ok` result with no
+    events is a program that set the event to an empty array. `secrets` is set
+    by `execute_vrl_with_secrets` alone, and the repr hides its values.
+
+    The constructor raises ValueError for an `ok` result with an error, or a
+    failed one with no error or with events.
+    """
+
+    def __init__(
+        self,
+        ok: bool,
+        events: list[dict[str, Any]],
+        error: str | None = None,
+        original: str | None = None,
+        secrets: dict[str, str] | None = None,
+    ) -> None: ...
+    @property
+    def ok(self) -> bool: ...
+    @property
+    def events(self) -> list[dict[str, Any]]: ...
+    @property
+    def error(self) -> str | None: ...
+    @property
+    def original(self) -> str | None: ...
+    @property
+    def secrets(self) -> dict[str, str] | None: ...
+    def __eq__(self, other: object) -> bool: ...
+    def __repr__(self) -> str: ...
 
 class VrlResult:
     """Outcome of `validate_vrl`. Read-only, and never constructed from Python."""
@@ -72,8 +104,8 @@ class Vector:
 
     def process_logs(
         self, logs: list[str] | tuple[str, ...], vrl_code: str
-    ) -> list[dict[str, Any]]:
-        """Run `vrl_code` over each log. Raises RuntimeError before `initialize()`."""
+    ) -> list[EventResult]:
+        """One result per log, in order. Raises RuntimeError before `initialize()`."""
 
     def get_stats(self) -> _VectorStats:
         """Counts since the last `initialize()`."""
@@ -82,15 +114,15 @@ def execute_vrl(
     vrl_code: str,
     input_data: list[str] | tuple[str, ...],
     secrets: dict[str, str] | None = None,
-) -> list[dict[str, Any]]:
-    """One dict per event: its fields on success, `error` and `original` on failure."""
+) -> list[EventResult]:
+    """One result per input, in input order. Raises ValueError if the VRL does not compile."""
 
 def execute_vrl_with_secrets(
     vrl_code: str,
     input_data: list[str] | tuple[str, ...],
     secrets: dict[str, str] | None = None,
-) -> list[_SecretsEntry]:
-    """One entry per event: `event` is what `execute_vrl` returns, `secrets` its final store."""
+) -> list[EventResult]:
+    """What `execute_vrl` returns, each result with `secrets` set to its final store."""
 
 def validate_vrl(vrl_code: str) -> VrlResult:
     """Compile `vrl_code` without running it."""

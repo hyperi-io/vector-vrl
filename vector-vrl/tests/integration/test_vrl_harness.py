@@ -116,6 +116,8 @@ def test_native_execution_matches_subprocess_count(
         vector_runner, tmp_path, vrl_code, cases
     )
 
+    assert all(result.ok for result in memory_results)
+
     assert len(memory_results) == subprocess_pass_count == len(cases), (
         f"in-memory processed {len(memory_results)}, subprocess passed {subprocess_pass_count}/{len(cases)}"
     )

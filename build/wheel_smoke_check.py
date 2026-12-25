@@ -87,8 +87,10 @@ if err == null {
 }
 """
 events = ['{"message": "{\\"level\\": \\"info\\"}"}']
-result = vector_vrl.execute_vrl(vrl, events)
-assert result == [{"message": '{"level": "info"}', "level": "info"}], f"execute_vrl gave {result!r}"
+(result,) = vector_vrl.execute_vrl(vrl, events)
+assert result.ok and result.events == [
+    {"message": '{"level": "info"}', "level": "info"}
+], f"execute_vrl gave {result!r}"
 
 ok = vector_vrl.validate_vrl(".level = upcase!(.level)")
 assert ok.success is True, f"validate_vrl rejected good VRL: {ok.error}"
@@ -98,8 +100,10 @@ assert bad.success is False, "validate_vrl accepted syntactically bad VRL"
 
 pipeline = vector_vrl.Vector({})
 pipeline.initialize()
-logs = pipeline.process_logs(['{"level":"info"}'], ".level = upcase!(.level)")
-assert logs == [{"level": "INFO"}], f"Vector.process_logs gave {logs!r}"
+(logged,) = pipeline.process_logs(['{"level":"info"}'], ".level = upcase!(.level)")
+assert logged.ok and logged.events == [{"level": "INFO"}], (
+    f"Vector.process_logs gave {logged!r}"
+)
 stats = pipeline.get_stats()
 assert stats["events_processed"] == 1, f"get_stats gave {stats!r}"
 

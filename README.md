@@ -3,8 +3,8 @@
 Vector's own VRL compiler and runtime, in your Python process.
 
 [![PyPI](https://img.shields.io/pypi/v/vector-vrl?logo=pypi)](https://pypi.org/project/vector-vrl/)
+[![Licence](https://img.shields.io/github/license/hyperi-io/vector-vrl)](https://github.com/hyperi-io/vector-vrl/blob/main/LICENSE)
 [![Python](https://img.shields.io/badge/python-3.14%2B-blue)](https://www.python.org/)
-[![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 
 Compile, check and run VRL, the language [Vector](https://vector.dev/) transforms events with, from Python. There's no Vector binary to install and nothing to shell out to: the compiler is a Python extension.
 

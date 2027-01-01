@@ -3,6 +3,18 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [1.0.18](https://github.com/hyperi-io/vector-vrl/compare/v1.0.17...v1.0.18) (2027-01-01)
+
+### Bug Fixes
+
+* **api:** return one result per input ([2fca69a](https://github.com/hyperi-io/vector-vrl/commit/2fca69a298c76fa0f21be8dbb687574746b5c0e1))
+* **build:** handle crate build failures and missing extensions ([a145f3f](https://github.com/hyperi-io/vector-vrl/commit/a145f3ff9f25d3c1fb878943ffa1a0ccdd769378))
+* **deps:** test against Vector 0.64.0 ([#112](https://github.com/hyperi-io/vector-vrl/issues/112)) ([d7c94b0](https://github.com/hyperi-io/vector-vrl/commit/d7c94b05504e48038fe90adc1367b4457bd61171)), references [#95](https://github.com/hyperi-io/vector-vrl/issues/95)
+* **deps:** update create-github-app-token to 3.5.0 ([944fd97](https://github.com/hyperi-io/vector-vrl/commit/944fd973391aafa3481061635f7de0e12218940c))
+* fail only the event when a VRL program goes wrong ([3384018](https://github.com/hyperi-io/vector-vrl/commit/338401828d5b4ffaa11fbf5697ab94a052ea95f0))
+* mask secrets with the standard token ([0506620](https://github.com/hyperi-io/vector-vrl/commit/0506620db37d00895ddb6d293cba56ea60dc9515))
+* **package:** mark vector-vrl as stable ([53bc97e](https://github.com/hyperi-io/vector-vrl/commit/53bc97e1f560c594c757e6db3c6d027ee77ba4d1))
+
 ## [1.0.17](https://github.com/hyperi-io/vector-vrl/compare/v1.0.16...v1.0.17) (2026-12-23)
 
 ### Bug Fixes

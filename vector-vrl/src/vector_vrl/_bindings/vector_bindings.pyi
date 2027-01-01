@@ -8,7 +8,7 @@ Sequence arguments are `list | tuple`: that is what pyo3 extracts a `Vec`
 from, and a bare `str` or an iterator is rejected.
 """
 
-from typing import Any, TypedDict
+from typing import Any, ClassVar, TypedDict
 
 __all__ = [
     "EventResult",
@@ -54,9 +54,12 @@ class EventResult:
     events is a program that set the event to an empty array. `secrets` is set
     by `execute_vrl_with_secrets` alone, and the repr hides its values.
 
-    The constructor raises ValueError for an `ok` result with an error, or a
-    failed one with no error or with events.
+    `events` is a fresh list each time it is read. The constructor raises
+    ValueError for an `ok` result with an error, or a failed one with no error
+    or with events.
     """
+
+    __hash__: ClassVar[None]  # ty: ignore[invalid-assignment]
 
     def __init__(
         self,

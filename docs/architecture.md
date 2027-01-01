@@ -85,7 +85,7 @@ The crate's `full-stdlib` Cargo feature (`full-stdlib = ["vrl/stdlib"]`) turns a
 
 A VRL source string can't nest brackets more than 64 levels deep (`MAX_VRL_NESTING_DEPTH` in `nesting.rs`). The VRL parser recurses once per level, unbounded, and deep enough nesting overflows the stack and aborts the process. The count skips string, raw string, regex and timestamp literals and `#` comments, as VRL's lexer does, so a `")"` inside a literal can't hide a level.
 
-Compiling and running happen on a thread with a 256 MiB stack (`VRL_STACK_BYTES` in `lib.rs`), because operator chains with no brackets recurse as deep. Where the process can't reserve that much address space, the work runs on the calling thread instead.
+Compiling and running happen on a thread with a 256 MiB stack (`VRL_STACK_BYTES` in `lib.rs`), because operator chains with no brackets recurse as deep. Under a memory limit with no room for 256 MiB, the work runs on the calling thread instead, so long operator chains overflow sooner.
 
 Tests cover each guard: the function list and the `alias_sources` refusal in `vector-bindings/src/lib.rs`, the bracket count in `nesting.rs` and `vector-vrl/tests/unit/test_vector_class.py`, and the VRL stack in `lib.rs`.
 

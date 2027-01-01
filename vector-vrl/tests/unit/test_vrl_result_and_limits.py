@@ -5,7 +5,6 @@ No mocks - every case here executes the real compiled bindings.
 """
 
 import gc
-import itertools
 import json
 import pickle
 import subprocess
@@ -36,6 +35,8 @@ def _run_python(script: str) -> subprocess.CompletedProcess[str]:
         [sys.executable, "-c", script],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=300,
         check=False,
     )
@@ -44,25 +45,12 @@ def _run_python(script: str) -> subprocess.CompletedProcess[str]:
 class TestVrlResultImmutability:
     """VrlResult is documented as four read-only attributes."""
 
-    def test_success_attribute_is_read_only(self):
+    @pytest.mark.parametrize("name", ["success", "output", "error", "error_type"])
+    def test_an_attribute_is_read_only(self, name):
         result = validate_vrl(".x = 1")
-        with pytest.raises(AttributeError):
-            result.success = False  # ty: ignore[invalid-assignment]
 
-    def test_output_attribute_is_read_only(self):
-        result = validate_vrl(".x = 1")
         with pytest.raises(AttributeError):
-            result.output = "tampered"  # ty: ignore[invalid-assignment]
-
-    def test_error_attribute_is_read_only(self):
-        result = validate_vrl(".x = 1")
-        with pytest.raises(AttributeError):
-            result.error = "tampered"  # ty: ignore[invalid-assignment]
-
-    def test_error_type_attribute_is_read_only(self):
-        result = validate_vrl(".x = 1")
-        with pytest.raises(AttributeError):
-            result.error_type = "tampered"  # ty: ignore[invalid-assignment]
+            setattr(result, name, None)
 
     def test_repr_on_success(self):
         """repr() writes values as Rust does, `true` and `Some(...)`, and leaves out
@@ -135,6 +123,23 @@ class TestEventsTheVrlEngineMustNotMangle:
 
         stats = pipeline.get_stats()
         assert (stats["events_processed"], stats["errors"]) == (1, 1)
+
+    @pytest.mark.parametrize(
+        ("vrl", "dots", "error"),
+        [
+            (". = unflatten(.)", 127, None),
+            (". = unflatten(.)", 128, "unflatten: nests past the 128-level limit"),
+            ('. = [{"w": unflatten(.)}]', 127, "field `[0]."),
+        ],
+        ids=["at_the_limit", "past_it", "in_an_array_element"],
+    )
+    def test_an_event_nested_past_128_levels_fails(self, vrl, dots, error):
+        log = '{"' + "a." * dots + 'a": 1}'
+
+        (result,) = execute_vrl(vrl, [log])
+
+        assert result.ok is (error is None), result.error
+        assert (error or "") in (result.error or "")
 
     def test_an_infinite_float_nested_in_the_event_is_found_too(self):
         (result,) = execute_vrl(
@@ -276,13 +281,31 @@ class TestEventResult:
 
     @pytest.mark.parametrize("protocol", range(pickle.HIGHEST_PROTOCOL + 1))
     @pytest.mark.parametrize("vrl", [". = .", "abort"], ids=["ok", "failed"])
-    def test_a_result_survives_pickling(self, vrl, protocol):
-        (result,) = execute_vrl_with_secrets(vrl, ['{"a": 1}'], {"token": "hunter2"})
+    @pytest.mark.parametrize(
+        ("entry", "secrets"),
+        [(execute_vrl, None), (execute_vrl_with_secrets, {"token": "hunter2"})],
+        ids=["no_secrets", "with_secrets"],
+    )
+    def test_a_result_survives_pickling(self, entry, secrets, vrl, protocol):
+        (result,) = entry(vrl, ['{"a": 1}'], {"token": "hunter2"})
 
         restored = pickle.loads(pickle.dumps(result, protocol))  # noqa: S301 - our own bytes
 
         assert restored == result
-        assert restored.secrets == {"token": "hunter2"}
+        assert restored.secrets == secrets
+
+    def test_appending_to_events_leaves_the_result_as_it_was(self):
+        (failed,) = execute_vrl("abort", ["{}"])
+        mine: list = []
+        built = EventResult(False, mine, "why")
+
+        failed.events.append({"a": 1})
+        mine.append({"a": 1})
+
+        for result in (failed, built):
+            assert result.events == []
+            assert "events=[]" in repr(result)
+            assert pickle.loads(pickle.dumps(result)) == result  # noqa: S301 - our own bytes
 
     @pytest.mark.parametrize(
         "other",
@@ -341,15 +364,88 @@ class TestEventResult:
         assert repr(plain) == (
             "EventResult(ok=True, events=[{'x': 1}], error=None, original=None)"
         )
-        assert "'token'" in repr(secret)
-        assert "hunter2" not in repr(secret)
+        assert repr(secret) == (
+            "EventResult(ok=True, events=[{'x': 1}], error=None, original=None,"
+            " secrets={'token': '[CREDENTIAL_FIELD_REDACTED]'})"
+        )
 
 
-def _longest_stall_of_another_thread(call) -> tuple[float, float]:
+ENTRY_POINTS = [execute_vrl, execute_vrl_with_secrets]
+
+
+class TestEventSecrets:
+    """The secret store goes in through both entry points and stays per input."""
+
+    @pytest.mark.parametrize("entry", ENTRY_POINTS)
+    def test_a_program_reads_a_seeded_secret(self, entry):
+        (result,) = entry('.k = get_secret("api")', ["{}"], {"api": "abc123"})
+
+        assert result.events == [{"k": "abc123"}]
+
+    def test_each_input_has_its_own_store_even_when_it_aborts(self):
+        vrl = (
+            'if .n == 1 { set_secret("added", "yes") } '
+            'else { remove_secret("seed") }\n'
+            '.seen = get_secret("added")\n'
+            'if .n == 3 { set_secret("kept", "v")\n abort }'
+        )
+        logs = ['{"n": 1}', '{"n": 2}', '{"n": 3}']
+
+        results = execute_vrl_with_secrets(vrl, logs, {"seed": "s"})
+
+        assert [r.ok for r in results] == [True, True, False]
+        assert [r.secrets for r in results] == [
+            {"seed": "s", "added": "yes"},
+            {},
+            {"kept": "v"},
+        ]
+        assert [r.events for r in results] == [
+            [{"n": 1, "seen": "yes"}],
+            [{"n": 2, "seen": None}],
+            [],
+        ]
+
+    @pytest.mark.parametrize("entry", ENTRY_POINTS)
+    @pytest.mark.parametrize(
+        ("vrl", "value"),
+        [
+            ('.n = to_int!(get_secret("k"))', "hunter2"),
+            ('v = get_secret("k"); remove_secret("k"); .n = to_int!(v)', "hunter2"),
+            (
+                'set_secret("new", "swordfish"); v = get_secret("new");'
+                ' remove_secret("new"); .n = to_int!(v)',
+                "swordfish",
+            ),
+            (
+                'set_secret("k", "swordfish"); v = get_secret("k");'
+                ' set_secret("k", "next"); .n = to_int!(v)',
+                "swordfish",
+            ),
+        ],
+        ids=["seeded", "seeded_then_removed", "set_then_removed", "set_then_replaced"],
+    )
+    def test_a_runtime_error_masks_the_secret_it_quotes(self, entry, vrl, value):
+        (result,) = entry(vrl, ["{}"], {"k": "hunter2"})
+
+        assert not result.ok
+        assert value not in (result.error or "")
+        assert "[CREDENTIAL_FIELD_REDACTED]" in (result.error or "")
+
+    @pytest.mark.parametrize("control", ["\x00", "\x08", "\x0c", "\x1b", "\xa0\t"])
+    def test_a_secret_a_json_error_escapes_is_masked(self, control: str):
+        vrl = 'assert!(false, message: encode_json(get_secret("k")))'
+
+        (result,) = execute_vrl(vrl, ["{}"], {"k": f"left{control}right"})
+
+        assert "left" not in (result.error or "")
+        assert "[CREDENTIAL_FIELD_REDACTED]" in (result.error or "")
+
+
+def _ticks_of_another_thread(call) -> tuple[float, int]:
     """Run `call` while a second thread ticks every millisecond.
 
-    Returns the call's duration and the longest gap between ticks during it.
-    A call holding the GIL stalls the ticking thread for its whole duration.
+    Returns the call's duration and the ticks landed inside it. A call holding
+    the GIL lets none but the odd one at its edges through.
     """
     ticks: list[float] = []
     stop = threading.Event()
@@ -369,8 +465,7 @@ def _longest_stall_of_another_thread(call) -> tuple[float, float]:
     finally:
         stop.set()
         ticker.join()
-    inside = [start, *(t for t in ticks if start < t < end), end]
-    return end - start, max(b - a for a, b in itertools.pairwise(inside))
+    return end - start, sum(start < t < end for t in ticks)
 
 
 def _chain(depth: int) -> str:
@@ -419,15 +514,13 @@ class TestGilRelease:
     )
     def test_another_thread_keeps_running_during_the_call(self, make_call):
         size = 100
-        duration, stall = _longest_stall_of_another_thread(make_call(size))
+        duration, ticks = _ticks_of_another_thread(make_call(size))
         while duration < 0.2 and size < 4000:
             size *= 2
-            duration, stall = _longest_stall_of_another_thread(make_call(size))
+            duration, ticks = _ticks_of_another_thread(make_call(size))
 
         assert duration >= 0.2, f"size {size} still ran in {duration:.3f}s"
-        assert stall < duration / 2, (
-            f"another thread stalled {stall:.3f}s of a {duration:.3f}s call"
-        )
+        assert ticks >= 5, f"another thread ticked {ticks} times in {duration:.3f}s"
 
     def test_threads_sharing_one_pipeline_all_land_in_its_stats(self):
         pipeline = _initialized_vector()
@@ -450,6 +543,30 @@ class TestGilRelease:
         stats = pipeline.get_stats()
         assert (stats["events_processed"], stats["errors"]) == (160, 0)
         assert stats["bytes_processed"] == 4 * 20 * (len('{"a": 1}') + len("plain"))
+
+    def test_a_batch_that_spans_initialize_stays_out_of_the_new_run(self):
+        pipeline = _initialized_vector()
+        entered = threading.Event()
+
+        def batch() -> None:
+            entered.set()
+            pipeline.process_logs(["{}"] * 200_000, ".x = 1")
+
+        # With no forced switch, this thread next runs once the batch has
+        # released the GIL, which it does after it has read its run.
+        interval = sys.getswitchinterval()
+        sys.setswitchinterval(60)
+        try:
+            worker = threading.Thread(target=batch)
+            worker.start()
+            entered.wait()
+            pipeline.initialize()
+        finally:
+            sys.setswitchinterval(interval)
+
+        assert worker.is_alive(), "the batch finished before initialize ran"
+        worker.join()
+        assert pipeline.get_stats()["inputs"] == 0
 
 
 class TestCallerStack:

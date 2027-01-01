@@ -112,16 +112,18 @@ print("hero smoke test: OK -", info)
 
 
 def main() -> int:
-    """Install the newest wheel in `dist_dir` (argv[1]) and run SMOKE_SCRIPT against it."""
+    """Install the one wheel in `dist_dir` (argv[1]) and run SMOKE_SCRIPT against it."""
     if len(sys.argv) != 2:
         print("usage: wheel_smoke_check.py <dist-dir>", file=sys.stderr)
         return 2
 
     wheels = sorted(Path(sys.argv[1]).glob("*.whl"))
-    if not wheels:
-        print(f"no .whl found in {sys.argv[1]}", file=sys.stderr)
+    if len(wheels) != 1:
+        print(
+            f"expected one wheel in {sys.argv[1]}, found {len(wheels)}", file=sys.stderr
+        )
         return 1
-    wheel = wheels[-1]
+    wheel = wheels[0]
 
     py_version = _python_version_for(wheel)
     with tempfile.TemporaryDirectory() as tmp:

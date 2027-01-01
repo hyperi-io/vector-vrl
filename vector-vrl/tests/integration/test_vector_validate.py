@@ -6,8 +6,6 @@ broken wiring between components, and VRL whose enrichment table is declared
 in the config rather than in the VRL.
 """
 
-import os
-import shutil
 from pathlib import Path
 
 import pytest
@@ -68,17 +66,6 @@ sinks:
 """
 
 
-def _require_vector() -> None:
-    if shutil.which("vector"):
-        return
-    if os.environ.get("CI"):
-        pytest.fail(
-            "no vector binary in CI - the test image is missing it, which is "
-            "an environment gap rather than a real skip"
-        )
-    pytest.skip("no vector binary on PATH")
-
-
 def _write(tmp_path: Path, body: str, name: str = "vector.yaml") -> Path:
     cfg = tmp_path / name
     cfg.write_text(body, encoding="utf-8")
@@ -87,8 +74,7 @@ def _write(tmp_path: Path, body: str, name: str = "vector.yaml") -> Path:
 
 # A relative path starting with `-` must reach Vector as a file, not an option.
 @pytest.mark.parametrize("name", ["vector.yaml", "-vector.yaml"])
-def test_a_good_config_validates(tmp_path: Path, monkeypatch, name: str):
-    _require_vector()
+def test_a_good_config_validates(vector_binary, tmp_path: Path, monkeypatch, name: str):
     _write(tmp_path, GOOD, name)
     monkeypatch.chdir(tmp_path)
     result = validate_config_with_vector(name)
@@ -96,8 +82,7 @@ def test_a_good_config_validates(tmp_path: Path, monkeypatch, name: str):
     assert result.returncode == 0
 
 
-def test_broken_wiring_is_caught_and_named(tmp_path: Path):
-    _require_vector()
+def test_broken_wiring_is_caught_and_named(vector_binary, tmp_path: Path):
     require_bindings()
     cfg = _write(tmp_path, BAD_WIRING)
 
@@ -110,8 +95,7 @@ def test_broken_wiring_is_caught_and_named(tmp_path: Path):
     assert "does_not_exist" in result.output
 
 
-def test_enrichment_vrl_validates_through_the_binary(tmp_path: Path):
-    _require_vector()
+def test_enrichment_vrl_validates_through_the_binary(vector_binary, tmp_path: Path):
     require_bindings()
     (tmp_path / "users.csv").write_text("id,name\n1,alice\n", encoding="utf-8")
     cfg = _write(tmp_path, ENRICHMENT)

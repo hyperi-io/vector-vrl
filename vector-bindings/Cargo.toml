@@ -2,6 +2,7 @@
 name = "vector-bindings"
 version = "1.0.5"
 edition = "2024"
+rust-version = "1.100"
 description = "PyO3 bindings for Vector data processing"
 authors = ["HyperI"]
 license = "Apache-2.0"
@@ -15,15 +16,37 @@ crate-type = ["cdylib"]
 aho-corasick = "1.1"
 # CPython's stable ABI: one wheel per platform. docs/how-to-build-and-test.md.
 pyo3 = { version = "0.30.1", features = ["extension-module", "abi3-py312"] }
-serde_json = { version = "1.0.154", default-features = false, features = ["std"] }
+serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
 # Parses a registered `file` enrichment table. vrl's stdlib-base already pulls it in.
 csv = "1.4"
+# The bounded `format_number`. vrl's stdlib-base already pulls it in.
+rust_decimal = { version = "1.43", default-features = false }
+# The bounded `parse_yaml` runs the parser vrl's does, at the same version.
+serde = "1.0"
+serde_yaml_ng = "0.10"
+# The line splitter behind vrl's `parse_influxdb`, for the bounded one.
+influxdb-line-protocol = "2.0"
 # Reads registered `geoip` tables. 0.31 and later bound the decode work a crafted database can force.
 maxminddb = "0.34"
 # Sandboxed feature set. What it holds back: docs/architecture.md, "What caller-supplied VRL cannot reach".
 vrl = { git = "https://github.com/vectordotdev/vrl.git", branch = "main", default-features = false, features = ["stdlib-base", "enable_crypto_functions"] }
 
+[profile.release]
+# A panic fails its event only when it unwinds.
+panic = "unwind"
+
 [features]
 default = []
 # Trusted VRL only: adds the host, DNS and HTTP functions. The published wheel is built without it.
 full-stdlib = ["vrl/stdlib"]
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+dbg_macro = "deny"
+missing_safety_doc = "warn"
+missing_errors_doc = "warn"
+missing_panics_doc = "warn"

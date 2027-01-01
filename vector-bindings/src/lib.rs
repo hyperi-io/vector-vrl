@@ -1,3 +1,10 @@
+//! Python bindings for VRL: compile and run programs over JSON events.
+
+#![warn(missing_docs)]
+#![warn(rustdoc::broken_intra_doc_links)]
+#![warn(rustdoc::private_intra_doc_links)]
+
+mod bounded;
 mod enrichment;
 mod nesting;
 mod secrets;
@@ -8,9 +15,11 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyDictMethods, PyList, PyType};
 use pyo3::{PyTraverseError, PyVisit};
 use serde_json::Value as JsonValue;
-use std::collections::BTreeMap;
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::Saturating;
-use std::sync::{Mutex, PoisonError};
+use std::panic::AssertUnwindSafe;
+use std::sync::{Mutex, Once, PoisonError};
 use std::time::{Duration, Instant};
 use vrl::compiler::prelude::{Function, NotNan};
 use vrl::compiler::runtime::{Runtime, Terminate};
@@ -62,8 +71,8 @@ type EventResultArgs = (
 ///
 /// The status sits beside the events, never among their fields, so an event may
 /// hold an `error` or `ok` field of its own.
+// No Debug: a derived one would print the secret values.
 #[pyclass(frozen, module = "vector_vrl._bindings.vector_bindings")]
-#[derive(Debug)]
 struct EventResult {
     #[pyo3(get)]
     ok: bool,
@@ -95,7 +104,7 @@ impl EventResult {
         }
         Ok(EventResult {
             ok,
-            events,
+            events: copied(events.bind(py)).unbind(),
             error,
             original,
             secrets,
@@ -105,8 +114,8 @@ impl EventResult {
     // A getter method, because `#[pyo3(get)]` on a `Py` field makes a member
     // descriptor where the other attributes are getset descriptors.
     #[getter]
-    fn events(&self, py: Python<'_>) -> Py<PyList> {
-        self.events.clone_ref(py)
+    fn events<'py>(&self, py: Python<'py>) -> Bound<'py, PyList> {
+        copied(self.events.bind(py))
     }
 
     /// The class and its constructor's arguments, which every pickle protocol
@@ -115,7 +124,7 @@ impl EventResult {
         let result = slf.get();
         let args = (
             result.ok,
-            result.events.clone_ref(slf.py()),
+            copied(result.events.bind(slf.py())).unbind(),
             result.error.clone(),
             result.original.clone(),
             result.secrets.clone(),
@@ -161,6 +170,11 @@ impl EventResult {
     }
 }
 
+/// A shallow copy of `list`, so nothing a caller appends reaches a result.
+fn copied<'py>(list: &Bound<'py, PyList>) -> Bound<'py, PyList> {
+    list.get_slice(0, list.len())
+}
+
 /// Stack for compiling, running and dropping a VRL program.
 ///
 /// The compiler and the expression tree recurse once per level of expression
@@ -194,7 +208,10 @@ fn on_vrl_stack<T: Send>(work: impl FnOnce() -> T + Send) -> T {
             Err(_) => run(),
         }
     });
-    result.expect("the work closure runs exactly once")
+    let Some(value) = result else {
+        unreachable!("invariant: exactly one thread takes the work closure");
+    };
+    value
 }
 
 /// Every VRL function a program compiled by this crate can call.
@@ -202,8 +219,9 @@ fn on_vrl_stack<T: Send>(work: impl FnOnce() -> T + Send) -> T {
 /// VRL's standard library, plus the enrichment and event-secret functions this
 /// crate adds. Which stdlib functions are in the list depends on the features
 /// the crate was built with - see the `full-stdlib` feature in Cargo.toml.
+/// Some functions are bounded ([`bounded`]).
 fn vrl_functions() -> Vec<Box<dyn Function>> {
-    let mut functions = vrl::stdlib::all();
+    let mut functions = bounded::bound(vrl::stdlib::all());
     functions.extend(enrichment::functions());
     functions.extend(secrets::functions());
     functions
@@ -315,6 +333,37 @@ fn compile_error(error: String) -> PyErr {
     PyErr::new::<pyo3::exceptions::PyValueError, _>(format!("VRL compilation failed: {error}"))
 }
 
+thread_local! {
+    /// Set while this thread runs a program, whose panic `catch_panic` returns.
+    static RESOLVING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// `work`'s result, or the message it panicked with.
+///
+/// The default panic hook prints the message, which can quote event data or a
+/// secret, so it stays quiet for a panic caught here.
+fn catch_panic<T>(work: impl FnOnce() -> T) -> Result<T, String> {
+    static HOOK: Once = Once::new();
+    HOOK.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if !RESOLVING.get() {
+                previous(info);
+            }
+        }));
+    });
+    RESOLVING.set(true);
+    let caught = std::panic::catch_unwind(AssertUnwindSafe(work));
+    RESOLVING.set(false);
+    caught.map_err(|payload| {
+        payload
+            .downcast_ref::<&str>()
+            .map(|message| (*message).to_string())
+            .or_else(|| payload.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "no message".to_string())
+    })
+}
+
 /// Run a compiled program over one event.
 ///
 /// `secrets` seeds the event's secret store before the program runs. Pass an
@@ -350,19 +399,23 @@ fn execute_vrl_on_event(program: &Program, event_data: &str, secrets: &SecretMap
     let state = RuntimeState::default();
     let mut runtime = Runtime::new(state);
 
-    let result = match runtime.resolve(&mut target, program, &timezone) {
+    // Some stdlib functions panic on event data, which fails that event alone.
+    let resolved = catch_panic(|| runtime.resolve(&mut target, program, &timezone));
+    let result = match resolved {
         // The program's return value is discarded. Callers get the mutated
         // `target.value`, the event after any `.field = ...` assignments.
-        Ok(_) => program_events(target.value),
-        Err(terminate) => Err(match terminate {
+        Ok(Ok(_)) => program_events(target.value),
+        Ok(Err(terminate)) => Err(match terminate {
             Terminate::Abort(msg) => format!("VRL aborted: {msg}"),
             Terminate::Error(err) => format!("VRL error: {err}"),
             Terminate::Interrupted => "VRL interrupted".to_string(),
         }),
+        Err(message) => Err(format!("VRL panicked: {message}")),
     };
 
     EventOutcome {
-        result: result.map_err(|error| redact_secrets(&error, [secrets, &target.secrets])),
+        result: result
+            .map_err(|error| redact_secrets(error, secrets.values().chain(&target.stored))),
         secrets: target.secrets,
     }
 }
@@ -417,44 +470,73 @@ fn check_event(event: &Value, element: Option<usize>) -> Result<(), String> {
 /// What a secret's value becomes in an event's error text.
 pub(crate) const REDACTED_SECRET: &str = "[CREDENTIAL_FIELD_REDACTED]";
 
-/// The forms an error can quote `value` in: as it is, as Rust's `Debug` escapes
-/// it, and as VRL's own `Display` does.
-fn quoted_forms(value: &str) -> [String; 3] {
-    let debug = format!("{value:?}");
-    [
-        value.to_string(),
-        debug[1..debug.len() - 1].to_string(),
-        value
-            .replace('\\', r"\\")
-            .replace('"', r#"\""#)
-            .replace('\n', r"\n"),
-    ]
+/// The forms an error can quote `value` in: as it is or JSON-encoded, then as
+/// it is, `Debug`-escaped or VRL `Display`-escaped.
+fn quoted_forms(value: &str) -> Vec<String> {
+    let json = JsonValue::from(value).to_string();
+    [value, &json[1..json.len() - 1]]
+        .into_iter()
+        .flat_map(|text| {
+            let debug = format!("{text:?}");
+            let display = text
+                .replace('\\', r"\\")
+                .replace('"', r#"\""#)
+                .replace('\n', r"\n");
+            [
+                text.to_string(),
+                debug[1..debug.len() - 1].to_string(),
+                display,
+            ]
+        })
+        .collect()
 }
 
-/// `error` with every value in `stores` replaced by `REDACTED_SECRET`.
+/// `error` with every value in `values`, and every line of a multi-line one,
+/// replaced by `REDACTED_SECRET`.
 ///
 /// A runtime error quotes the value it failed on (`to_int!(get_secret("k"))`),
-/// and the error lands in the result. Both the seeded store and the final
-/// one count, so a secret the program removed before failing is caught too.
-fn redact_secrets(error: &str, stores: [&SecretMap; 2]) -> String {
-    let values: Vec<String> = stores
-        .iter()
-        .flat_map(|store| store.values())
+/// and the error lands in the result.
+fn redact_secrets<'a>(error: String, values: impl Iterator<Item = &'a String>) -> String {
+    // A shorter line is punctuation, such as the braces of a pretty-printed value.
+    const MIN_LINE_BYTES: usize = 4;
+    let values: BTreeSet<&str> = values
+        .flat_map(|value| {
+            let lines = value
+                .lines()
+                .map(str::trim)
+                .filter(|line| line.len() >= MIN_LINE_BYTES);
+            std::iter::once(value.as_str()).chain(lines)
+        })
         .filter(|value| !value.is_empty())
-        .flat_map(|value| quoted_forms(value))
-        .filter(|form| error.contains(form))
         .collect();
-    if values.is_empty() {
-        return error.to_string();
+    let forms: BTreeSet<String> = values
+        .into_iter()
+        .flat_map(quoted_forms)
+        .filter(|form| error.contains(form.as_str()))
+        .collect();
+    if forms.is_empty() {
+        return error;
     }
-    // Leftmost-longest, so a secret holding another as a substring is replaced whole.
-    match aho_corasick::AhoCorasick::builder()
-        .match_kind(aho_corasick::MatchKind::LeftmostLongest)
-        .build(&values)
-    {
-        Ok(matcher) => matcher.replace_all(error, &vec![REDACTED_SECRET; values.len()]),
-        Err(_) => REDACTED_SECRET.to_string(),
+    let Ok(matcher) = aho_corasick::AhoCorasick::new(&forms) else {
+        return REDACTED_SECRET.to_string();
+    };
+    let mut spans: Vec<(usize, usize)> = matcher
+        .find_overlapping_iter(&error)
+        .map(|found| (found.start(), found.end()))
+        .collect();
+    spans.sort_unstable();
+    // Matches that overlap are masked as one, so no part of either survives.
+    let mut masked = String::new();
+    let mut done = 0;
+    for (start, end) in spans {
+        if start >= done {
+            masked.push_str(&error[done..start]);
+            masked.push_str(REDACTED_SECRET);
+        }
+        done = done.max(end);
     }
+    masked.push_str(&error[done..]);
+    masked
 }
 
 /// A JSON integer above `i64::MAX`, which VRL's signed 64-bit integer cannot hold.
@@ -527,32 +609,6 @@ pub(crate) fn json_to_vrl_value(json: JsonValue) -> Result<Value, IntegerOutOfRa
     })
 }
 
-/// Convert VRL value to JSON value
-fn vrl_value_to_json(value: Value) -> JsonValue {
-    match value {
-        Value::Null => JsonValue::Null,
-        Value::Boolean(b) => JsonValue::Bool(b),
-        Value::Integer(i) => JsonValue::Number(i.into()),
-        // Infinity has no JSON form. `execute_vrl_on_event` fails the event
-        // before it gets here, so Null is only a floor.
-        Value::Float(f) => {
-            serde_json::Number::from_f64(f.into_inner()).map_or(JsonValue::Null, JsonValue::Number)
-        }
-        Value::Bytes(b) => JsonValue::String(String::from_utf8_lossy(&b).to_string()),
-        Value::String(s) => JsonValue::String(s.to_string()),
-        Value::Array(arr) => JsonValue::Array(arr.into_iter().map(vrl_value_to_json).collect()),
-        Value::Object(obj) => {
-            let mut map = serde_json::Map::new();
-            for (k, v) in obj {
-                map.insert(k.to_string(), vrl_value_to_json(v));
-            }
-            JsonValue::Object(map)
-        }
-        Value::Timestamp(ts) => JsonValue::String(ts.to_string()),
-        Value::Regex(r) => JsonValue::String(r.to_string()),
-    }
-}
-
 /// Path of the first infinite float in `value`, or None when every float is finite.
 ///
 /// VRL floats cannot be NaN but can be infinite (`parse_float!("1e999")`), and
@@ -598,7 +654,8 @@ fn first_too_deep(value: &Value, levels: usize) -> Option<String> {
 /// level. Nested arrays and objects become JSON text, as the Python API
 /// reference documents.
 fn flat_event(value: Value) -> FlatEvent {
-    let JsonValue::Object(fields) = vrl_value_to_json(value) else {
+    // vrl's own `Serialize`, so each value reads as Vector writes it.
+    let Ok(JsonValue::Object(fields)) = serde_json::to_value(value) else {
         return FlatEvent::new();
     };
     fields
@@ -643,7 +700,7 @@ fn event_dict(py: Python<'_>, fields: FlatEvent) -> PyResult<Bound<'_, PyDict>> 
 fn event_result(
     py: Python<'_>,
     outcome: Result<Vec<FlatEvent>, String>,
-    input: &str,
+    input: String,
     secrets: Option<SecretMap>,
 ) -> PyResult<EventResult> {
     let (events, error) = match outcome {
@@ -657,7 +714,7 @@ fn event_result(
     Ok(EventResult {
         ok: error.is_none(),
         events: PyList::new(py, dicts)?.unbind(),
-        original: error.is_some().then(|| input.to_string()),
+        original: error.is_some().then_some(input),
         error,
         secrets,
     })
@@ -683,6 +740,8 @@ struct Vector {
     // Set by initialize(), so uptime_seconds is 0.0 on an uninitialized
     // pipeline rather than timed from construction.
     started_at: Option<Instant>,
+    // Bumped by initialize(), so a batch still running counts toward no later run.
+    run: u64,
 }
 
 #[pymethods]
@@ -711,6 +770,7 @@ impl Vector {
             errors: Saturating(0),
             bytes_processed: Saturating(0),
             started_at: None,
+            run: 0,
         })
     }
 
@@ -726,6 +786,7 @@ impl Vector {
         self.errors = Saturating(0);
         self.bytes_processed = Saturating(0);
         self.started_at = Some(Instant::now());
+        self.run = self.run.wrapping_add(1);
         Ok(true)
     }
 
@@ -733,17 +794,21 @@ impl Vector {
     ///
     /// The pipeline is not borrowed while the VRL runs with the GIL released,
     /// so another thread may call it meanwhile. Counters are added once the
-    /// batch is converted.
+    /// batch is converted, unless `initialize()` ran in between.
     fn process_logs(
         slf: &Bound<'_, Self>,
         logs: Vec<String>,
         vrl_code: String,
     ) -> PyResult<Vec<EventResult>> {
-        if !slf.borrow().initialized {
-            return Err(PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(
-                "Vector not initialized",
-            ));
-        }
+        let run = {
+            let this = slf.borrow();
+            if !this.initialized {
+                return Err(PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(
+                    "Vector not initialized",
+                ));
+            }
+            this.run
+        };
 
         // No secrets surface on the pipeline API - process_logs seeds an
         // empty store and discards what the program left behind.
@@ -757,7 +822,7 @@ impl Vector {
         // bytes_processed is input volume read, so an event that fails at
         // runtime still counts its bytes.
         let mut bytes = Saturating(0);
-        for (log, outcome) in logs.iter().zip(outcomes) {
+        for (log, outcome) in logs.into_iter().zip(outcomes) {
             bytes += Saturating(log.len() as u64);
             match &outcome.result {
                 Ok(events) => {
@@ -770,10 +835,12 @@ impl Vector {
         }
 
         let mut this = slf.borrow_mut();
-        this.events_processed += processed;
-        this.events_emitted += emitted;
-        this.errors += errors;
-        this.bytes_processed += bytes;
+        if this.run == run {
+            this.events_processed += processed;
+            this.events_emitted += emitted;
+            this.errors += errors;
+            this.bytes_processed += bytes;
+        }
         Ok(results)
     }
 
@@ -822,11 +889,35 @@ fn execute_vrl(
     input_data: Vec<String>,
     secrets: Option<SecretMap>,
 ) -> PyResult<Vec<EventResult>> {
-    let outcomes = run_events_py(py, &vrl_code, &input_data, &secrets.unwrap_or_default())?;
+    execute_batch(py, &vrl_code, input_data, secrets, Store::Dropped)
+}
+
+/// Whether each result hands back the event's secret store.
+#[derive(Clone, Copy)]
+enum Store {
+    Returned,
+    Dropped,
+}
+
+/// The batch both `execute_vrl` entry points run.
+fn execute_batch(
+    py: Python<'_>,
+    vrl_code: &str,
+    input_data: Vec<String>,
+    secrets: Option<SecretMap>,
+    store: Store,
+) -> PyResult<Vec<EventResult>> {
+    let outcomes = run_events_py(py, vrl_code, &input_data, &secrets.unwrap_or_default())?;
     input_data
-        .iter()
+        .into_iter()
         .zip(outcomes)
-        .map(|(input, outcome)| event_result(py, outcome.result, input, None))
+        .map(|(input, outcome)| {
+            let secrets = match store {
+                Store::Returned => Some(outcome.secrets),
+                Store::Dropped => None,
+            };
+            event_result(py, outcome.result, input, secrets)
+        })
         .collect()
 }
 
@@ -850,12 +941,7 @@ fn execute_vrl_with_secrets(
     input_data: Vec<String>,
     secrets: Option<SecretMap>,
 ) -> PyResult<Vec<EventResult>> {
-    let outcomes = run_events_py(py, &vrl_code, &input_data, &secrets.unwrap_or_default())?;
-    input_data
-        .iter()
-        .zip(outcomes)
-        .map(|(input, outcome)| event_result(py, outcome.result, input, Some(outcome.secrets)))
-        .collect()
+    execute_batch(py, &vrl_code, input_data, secrets, Store::Returned)
 }
 
 /// Compile `vrl_code` without running it, and report whether it compiled.
@@ -1017,7 +1103,7 @@ fn vector_bindings(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
 /// The single event of a program that left the event an object.
 #[cfg(test)]
-pub(crate) fn only(mut events: Vec<Value>) -> Value {
+pub(crate) fn only<T: std::fmt::Debug>(mut events: Vec<T>) -> T {
     assert_eq!(events.len(), 1, "{events:?}");
     events.remove(0)
 }
@@ -1026,6 +1112,7 @@ pub(crate) fn only(mut events: Vec<Value>) -> Value {
 mod tests {
     use super::*;
     use serde_json::json;
+    use vrl::compiler::prelude::*;
 
     #[test]
     fn compile_rejects_arrays_nested_behind_string_closers() {
@@ -1175,18 +1262,18 @@ mod tests {
         .expect("the gated functions compile under full-stdlib");
 
         let outcome = execute_vrl_on_event(&program, r#"{"message":"seed"}"#, &SecretMap::new());
-        let json = vrl_value_to_json(only(outcome.result.expect("execution succeeds")));
+        let json = flat_event(only(outcome.result.expect("execution succeeds")));
         assert!(
             json.get("path")
                 .and_then(|v| v.as_str())
                 .is_some_and(|p| !p.is_empty()),
-            "get_env_var returned nothing usable: {json}"
+            "get_env_var returned nothing usable: {json:?}"
         );
         assert!(
             json.get("host")
                 .and_then(|v| v.as_str())
                 .is_some_and(|h| !h.is_empty()),
-            "get_hostname returned nothing usable: {json}"
+            "get_hostname returned nothing usable: {json:?}"
         );
         assert_eq!(json.get("etld").and_then(|v| v.as_str()), Some("com"));
     }
@@ -1217,7 +1304,7 @@ mod tests {
             r#"{"message": "{\"level\": \"info\"}"}"#,
             &SecretMap::new(),
         );
-        let json = vrl_value_to_json(only(outcome.result.expect("execution succeeds")));
+        let json = flat_event(only(outcome.result.expect("execution succeeds")));
         assert_eq!(json.get("level").and_then(|v| v.as_str()), Some("info"));
     }
 
@@ -1236,8 +1323,8 @@ mod tests {
         // sha1 returns vrl's Value::String variant, distinct from Value::Bytes.
         let program = compile_vrl_program(r#".digest = sha1("abc")"#).expect("compiles");
         let outcome = execute_vrl_on_event(&program, r#"{"message":"seed"}"#, &SecretMap::new());
-        let json = vrl_value_to_json(only(outcome.result.expect("program runs")));
-        assert_eq!(json["digest"], "a9993e364706816aba3e25717850c26c9cd0d89d");
+        let fields = flat_event(only(outcome.result.expect("program runs")));
+        assert_eq!(fields["digest"], "a9993e364706816aba3e25717850c26c9cd0d89d");
     }
 
     #[test]
@@ -1312,7 +1399,7 @@ mod tests {
             })
             .unwrap_or_else(|e| panic!("{name}: {e}"));
             let events = outcomes.into_iter().next().unwrap().result.unwrap();
-            assert_eq!(events[0]["x"], expected, "{name}");
+            assert_eq!(only(events)["x"], expected, "{name}");
         }
     }
 
@@ -1332,7 +1419,7 @@ mod tests {
         let at_limit = run_on_caller_stack(". = unflatten(.)", dotted(MAX_EVENT_NESTING_DEPTH - 1))
             .expect("an event nesting exactly to the limit comes back");
         assert!(
-            at_limit[0]["a"]
+            only(at_limit)["a"]
                 .as_str()
                 .is_some_and(|text| text.starts_with(r#"{"a":"#))
         );
@@ -1367,12 +1454,15 @@ mod tests {
             r#".t = parse_timestamp!(get_secret("token"), "%Y-%m-%d")"#,
             r#"v = get_secret("token"); remove_secret("token"); .n = to_int!(v)"#,
             r#".n = to_int!(get_secret("longer"))"#,
+            r#"set_secret("new", "swordfish"); v = get_secret("new"); remove_secret("new"); .n = to_int!(v)"#,
+            r#"set_secret("new", "swordfish"); v = get_secret("new"); set_secret("new", "x"); .n = to_int!(v)"#,
         ] {
             let program = compile_vrl_program(vrl).expect("compiles");
             let error = execute_vrl_on_event(&program, r#"{"message":"seed"}"#, &secrets)
                 .result
                 .expect_err("the value is not an integer or a timestamp");
             assert!(!error.contains("hunter2"), "{vrl}: {error}");
+            assert!(!error.contains("swordfish"), "{vrl}: {error}");
             assert!(
                 error.contains("[CREDENTIAL_FIELD_REDACTED]"),
                 "{vrl}: {error}"
@@ -1383,31 +1473,60 @@ mod tests {
 
     #[test]
     fn a_secret_an_error_quotes_escaped_is_redacted() {
-        let secret = "first\"\\line\n\tsecond";
+        let secret = "first\"\\line\n\tsecond\u{8}\u{1b}third";
         let secrets = SecretMap::from([("token".to_string(), secret.to_string())]);
         for vrl in [
             r#".n = to_int!(get_secret("token"))"#,
             r#".t = parse_timestamp!(get_secret("token"), "%Y-%m-%d")"#,
             r#"assert!(false, message: encode_json(get_secret("token")))"#,
+            r#".n = to_int!(encode_json(get_secret("token")))"#,
         ] {
             let program = compile_vrl_program(vrl).expect("compiles");
             let error = execute_vrl_on_event(&program, r#"{"message":"seed"}"#, &secrets)
                 .result
                 .expect_err("the program fails");
-            assert!(!error.contains("first"), "{vrl}: {error}");
-            assert!(!error.contains("second"), "{vrl}: {error}");
+            for part in ["first", "second", "third"] {
+                assert!(!error.contains(part), "{vrl}: {error}");
+            }
+            assert!(error.contains(REDACTED_SECRET), "{vrl}: {error}");
         }
-        for form in quoted_forms(secret) {
-            let error = redact_secrets(&format!("bad \"{form}\""), [&secrets, &SecretMap::new()]);
-            assert_eq!(error, format!("bad \"{REDACTED_SECRET}\""));
+        // What Rust, `encode_json` and VRL each print, not what `quoted_forms` returns.
+        let json = serde_json::to_string(secret).expect("a string serialises");
+        for quoted in [
+            format!("{secret:?}"),
+            format!("{json:?}"),
+            json,
+            Value::from(secret).to_string(),
+        ] {
+            let error = redact_secrets(format!("bad {quoted}"), secrets.values());
+            assert!(error.contains(REDACTED_SECRET), "{quoted}: {error}");
+            assert!(!error.contains("first"), "{quoted}: {error}");
         }
     }
 
     #[test]
     fn redaction_leaves_an_error_without_secrets_unchanged() {
         let secrets = SecretMap::from([("empty".to_string(), String::new())]);
-        let error = "VRL error: nothing secret here";
-        assert_eq!(redact_secrets(error, [&secrets, &SecretMap::new()]), error);
+        let error = "VRL error: nothing secret here".to_string();
+        assert_eq!(redact_secrets(error.clone(), secrets.values()), error);
+    }
+
+    #[test]
+    fn the_mask_covers_each_secret_an_error_holds() {
+        for (values, error, expected) in [
+            (&["abc", "abcdef"][..], "bad abcdef", "bad *"),
+            (&["abcdef", "defghi"], "bad abcdefghi here", "bad * here"),
+            (&["abcdef"], "abcdef then abcdef", "* then *"),
+            (&["first-part\n  second-part\n"], "bad second-part", "bad *"),
+            (&["{\nkey-material\n}"], "bad {}", "bad {}"),
+        ] {
+            let values: Vec<String> = values.iter().map(ToString::to_string).collect();
+            assert_eq!(
+                redact_secrets(error.to_string(), values.iter()),
+                expected.replace('*', REDACTED_SECRET),
+                "for {values:?}"
+            );
+        }
     }
 
     /// Every function the default build compiles, reviewed and checked in.
@@ -1441,6 +1560,91 @@ mod tests {
         assert!(caught.is_err());
     }
 
+    /// `test_panic(value)`, which panics with `value` in its message.
+    #[derive(Clone, Copy, Debug)]
+    struct TestPanic;
+
+    impl Function for TestPanic {
+        fn identifier(&self) -> &'static str {
+            "test_panic"
+        }
+
+        fn description(&self) -> &'static str {
+            "panic with a value in the message"
+        }
+
+        fn category(&self) -> &'static str {
+            "Debug"
+        }
+
+        fn return_kind(&self) -> u16 {
+            kind::NULL
+        }
+
+        fn parameters(&self) -> &'static [Parameter] {
+            const PARAMETERS: &[Parameter] =
+                &[Parameter::required("value", kind::ANY, "What to quote.")];
+            PARAMETERS
+        }
+
+        fn examples(&self) -> &'static [Example] {
+            &[]
+        }
+
+        fn compile(
+            &self,
+            _state: &TypeState,
+            _ctx: &mut FunctionCompileContext,
+            arguments: ArgumentList,
+        ) -> Compiled {
+            let value = arguments.required("value");
+            Ok(TestPanicFn { value }.into())
+        }
+    }
+
+    #[derive(Debug, Clone)]
+    struct TestPanicFn {
+        value: Box<dyn Expression>,
+    }
+
+    impl FunctionExpression for TestPanicFn {
+        fn resolve(&self, ctx: &mut Context) -> Resolved {
+            let value = self.value.resolve(ctx)?;
+            panic!("cannot take {value}");
+        }
+
+        fn type_def(&self, _: &TypeState) -> TypeDef {
+            TypeDef::null().infallible().impure()
+        }
+    }
+
+    #[test]
+    fn a_function_that_panics_fails_its_own_event() {
+        let mut functions = vrl_functions();
+        functions.push(Box::new(TestPanic));
+        let program = compile(
+            r#"if .message == "two" { test_panic(get_secret("token")) }"#,
+            &functions,
+        )
+        .expect("compiles")
+        .program;
+        let secrets = SecretMap::from([("token".to_string(), "s3cr3t-value".to_string())]);
+
+        let results: Vec<_> = ["one", "two", "three"]
+            .iter()
+            .map(|event| execute_vrl_on_event(&program, event, &secrets).result)
+            .collect();
+
+        assert!(results[0].is_ok() && results[2].is_ok(), "{results:?}");
+        let error = results[1].as_ref().expect_err("the second event fails");
+        assert!(
+            error.starts_with("VRL panicked: cannot take")
+                && error.contains(REDACTED_SECRET)
+                && !error.contains("s3cr3t-value"),
+            "{error}"
+        );
+    }
+
     fn run_seed(vrl: &str, event: &str) -> Result<Vec<Value>, String> {
         let program = compile_vrl_program(vrl).expect("compiles");
         execute_vrl_on_event(&program, event, &SecretMap::new()).result
@@ -1458,8 +1662,33 @@ mod tests {
             (". = []", json!([])),
         ] {
             let events = run_seed(vrl, r#"{"message":"seed"}"#).expect("an array makes events");
-            let got: Vec<JsonValue> = events.into_iter().map(vrl_value_to_json).collect();
-            assert_eq!(JsonValue::Array(got), expected, "for {vrl:?}");
+            let got = serde_json::to_value(events).expect("events serialise");
+            assert_eq!(got, expected, "for {vrl:?}");
+        }
+    }
+
+    #[test]
+    fn a_bad_array_element_fails_the_input_and_names_the_element() {
+        let nested = format!(r#"{{"{}a": 1}}"#, "a.".repeat(MAX_EVENT_NESTING_DEPTH - 1));
+        for (vrl, event, expected) in [
+            (
+                r#". = [{}, {"x": parse_float!("1e999")}]"#,
+                "{}",
+                "field `[1].x` is an infinite float",
+            ),
+            (
+                r#". = [1, parse_float!("1e999")]"#,
+                "{}",
+                "field `[1].message` is an infinite float",
+            ),
+            (
+                r#". = [{"w": unflatten(.)}]"#,
+                nested.as_str(),
+                "field `[0].",
+            ),
+        ] {
+            let error = run_seed(vrl, event).expect_err("one bad element fails the input");
+            assert!(error.contains(expected), "for {vrl:?}: {error}");
         }
     }
 
@@ -1489,9 +1718,34 @@ mod tests {
         }
         for edge in [i64::MAX, i64::MIN] {
             let event = format!(r#"{{"id": {edge}}}"#);
-            let json = vrl_value_to_json(only(run_seed(".seen = true", &event).expect("in range")));
-            assert_eq!(json["id"], json!(edge), "for {edge}");
+            let fields = flat_event(only(run_seed(".seen = true", &event).expect("in range")));
+            assert_eq!(fields["id"], json!(edge), "for {edge}");
         }
+    }
+
+    #[test]
+    fn an_event_value_reads_as_vector_writes_it() {
+        let events = run_seed(
+            r#"
+            .at = t'2025-01-01T00:00:00Z'
+            .later = t'2025-01-01T00:00:00.5Z'
+            .nested = [t'2025-01-01T10:00:00+10:00']
+            .raw = decode_base64!("Yf9i")
+            .pattern = r'a+'
+            "#,
+            "{}",
+        )
+        .expect("runs");
+        assert_eq!(
+            JsonValue::Object(flat_event(only(events))),
+            json!({
+                "at": "2025-01-01T00:00:00Z",
+                "later": "2025-01-01T00:00:00.500Z",
+                "nested": r#"["2025-01-01T00:00:00Z"]"#,
+                "raw": "a\u{fffd}b",
+                "pattern": "a+",
+            })
+        );
     }
 
     #[test]

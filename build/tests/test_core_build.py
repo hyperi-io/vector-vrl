@@ -13,6 +13,17 @@ import pytest
 from core_build import verify_python_layer
 
 
+def _package(events: str) -> str:
+    """A bundled `vector_vrl` whose `execute_vrl` leaves `events` for each input."""
+    return (
+        "from types import SimpleNamespace\n"
+        "def get_bindings_info():\n"
+        "    return {'bundled': True}\n"
+        "def execute_vrl(code, events):\n"
+        f"    return [SimpleNamespace(events={events}) for _ in events]\n"
+    )
+
+
 @pytest.mark.parametrize(
     ("modules", "passes"),
     [
@@ -31,21 +42,22 @@ from core_build import verify_python_layer
             id="bindings_missing",
         ),
         pytest.param(
-            {
-                "vector_vrl/__init__.py": (
-                    "from types import SimpleNamespace\n"
-                    "def get_bindings_info():\n"
-                    "    return {'bundled': True}\n"
-                    "def execute_vrl(code, events):\n"
-                    "    return [SimpleNamespace(events=[{'ok': True}]) for _ in events]\n"
-                )
-            },
+            {"vector_vrl/__init__.py": _package("[{'ok': True}]")},
             True,
             id="bundled_and_runs",
         ),
+        pytest.param(
+            {"vector_vrl/__init__.py": _package("[{'ok': False}]")},
+            False,
+            id="bundled_but_wrong",
+        ),
     ],
 )
-def test_the_check_needs_vector_vrl_with_working_bindings(tmp_path, modules, passes):
+def test_the_check_needs_vector_vrl_with_working_bindings(
+    tmp_path, monkeypatch, modules, passes
+):
+    # A PYTHONPATH naming a real vector_vrl would answer for the module under test.
+    monkeypatch.delenv("PYTHONPATH", raising=False)
     for name, source in modules.items():
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)

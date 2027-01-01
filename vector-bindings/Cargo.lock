@@ -3345,9 +3345,13 @@ version = "1.0.5"
 dependencies = [
  "aho-corasick",
  "csv",
+ "influxdb-line-protocol",
  "maxminddb",
  "pyo3",
+ "rust_decimal",
+ "serde",
  "serde_json",
+ "serde_yaml_ng",
  "vrl",
 ]
 

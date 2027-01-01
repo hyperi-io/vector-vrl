@@ -6,103 +6,87 @@ Modular design with intelligent monitoring and auto-detection
 
 import os
 import shutil
+import signal
 import sys
 import time
 from pathlib import Path
 
-from common import BuildResult, BuildStage, ErrorType, StageResult, log_message
+from common import BuildResult, BuildStage, StageResult, log_message
 from core_build import CoreBuildSystem
+from vector_pin import pinned_release
 
 
 class RobustBuildSystem:
     """Main entry point for vector-vrl 3-stage build system."""
 
-    def __init__(self):
+    def __init__(self, project_root: Path | None = None):
         """Set up the project root and the core build system."""
-        self.project_root = Path(__file__).parent.parent
+        self.project_root = project_root or Path(__file__).parent.parent
         self.core_builder = CoreBuildSystem(self.project_root)
 
-        # Configure from environment
-        self.max_fallbacks = 2
-        self.verbose = os.environ.get("VECTOR_VRL_VERBOSE", "").lower() == "true"
-
     def robust_build(self) -> BuildResult:
-        """Main build with version fallback and auto-detection."""
+        """Build the pinned Vector release, then the bindings crate and the package."""
         log_message("3-Stage Build: Vector -> Bindings -> Python")
+        failed = BuildResult(False, "failed", 0, {})
 
-        versions = self.core_builder.detector.get_vector_versions()
-        log_message(f"Versions: {versions[:4]}")
+        version = pinned_release()
+        if version is None:
+            log_message("No Vector release is pinned in vector-vrl/tests/conftest.py")
+            return failed
+        log_message(f"Vector {version}")
+        start_time = time.time()
 
-        for attempt, version in enumerate(versions[:2]):
-            log_message(f"\nAttempt {attempt + 1}: {version}")
+        # Auto-detect existing Vector build
+        existing_build = self.core_builder.detector.detect_vector_build_info()
 
-            start_time = time.time()
-
-            # Auto-detect existing Vector build
-            existing_build = self.core_builder.detector.detect_vector_build_info()
-
-            if existing_build and not self.core_builder.detector.should_rebuild_vector(
-                existing_build, version
-            ):
-                # Use existing build
-                vector_result = StageResult(
-                    BuildStage.VECTOR_CORE,
-                    True,
-                    0.0,
-                    error_message=f"Using existing Vector {existing_build['version']} build",
-                )
-                log_message(
-                    f"Skipping Vector build - using existing {existing_build['version']}"
-                )
-            else:
-                # Download and build Vector
-                if not self.core_builder.download_vector(version):
-                    continue
-
-                vector_result = self.core_builder.build_vector_core(version)
-
-            if not vector_result.success:
-                if vector_result.error_type == ErrorType.UPSTREAM_COMPILE:
-                    continue  # Try older version
-                else:
-                    break  # Code issue
-
-            # Stage 1.5: Sync dependencies with Vector
-            self.core_builder.dep_manager.sync_vector_dependencies(version)
-            self.core_builder.dep_manager.auto_fix_vector_bindings()
-
-            # Stage 2: Vector bindings
-            bindings_result = self.core_builder.build_vector_bindings(vector_result)
-            if not bindings_result.success:
-                if bindings_result.error_type == ErrorType.UPSTREAM_COMPILE:
-                    continue  # Try older version
-                else:
-                    break  # Code issue
-
-            # Stage 3: Python bindings
-            python_result = self.core_builder.build_python_layer(
-                vector_result, bindings_result
+        if existing_build and not self.core_builder.detector.should_rebuild_vector(
+            existing_build, version
+        ):
+            # Use existing build
+            vector_result = StageResult(
+                BuildStage.VECTOR_CORE,
+                True,
+                0.0,
+                error_message=f"Using existing Vector {existing_build['version']} build",
             )
+            log_message(
+                f"Skipping Vector build - using existing {existing_build['version']}"
+            )
+        else:
+            if not self.core_builder.download_vector(version):
+                return failed
+            vector_result = self.core_builder.build_vector_core(version)
 
-            total_time = time.time() - start_time
-            stage_results = {
-                BuildStage.VECTOR_CORE: vector_result,
-                BuildStage.VECTOR_BINDINGS: bindings_result,
-                BuildStage.PYTHON_BINDINGS: python_result,
-            }
+        if not vector_result.success:
+            return failed
 
-            if python_result.success:
-                log_message(f"Success with {version} in {total_time:.1f}s!")
-                return BuildResult(True, version, total_time, stage_results)
-            elif python_result.error_type == ErrorType.UPSTREAM_COMPILE:
-                continue  # Try older version
-            else:
-                break  # Code issue
+        # Stage 1.5: Sync dependencies with Vector
+        self.core_builder.dep_manager.sync_vector_dependencies(version)
+        self.core_builder.dep_manager.auto_fix_vector_bindings()
 
-        return BuildResult(False, "failed", 0, {})
+        # Stage 2: Vector bindings
+        bindings_result = self.core_builder.build_vector_bindings(vector_result)
+        if not bindings_result.success:
+            return failed
+
+        # Stage 3: Python bindings
+        python_result = self.core_builder.build_python_layer(
+            vector_result, bindings_result
+        )
+        if not python_result.success:
+            return failed
+
+        total_time = time.time() - start_time
+        stage_results = {
+            BuildStage.VECTOR_CORE: vector_result,
+            BuildStage.VECTOR_BINDINGS: bindings_result,
+            BuildStage.PYTHON_BINDINGS: python_result,
+        }
+        log_message(f"Success with {version} in {total_time:.1f}s!")
+        return BuildResult(True, version, total_time, stage_results)
 
 
-def main():
+def main(project_root: Path | None = None):
     """Run the 3-stage build system from the command line."""
     import argparse
 
@@ -125,7 +109,7 @@ def main():
     if args.verbose:
         os.environ["VECTOR_VRL_VERBOSE"] = "true"
 
-    build_system = RobustBuildSystem()
+    build_system = RobustBuildSystem(project_root)
 
     # Test mode - just test the build flow logic
     if args.test_flow:
@@ -140,9 +124,7 @@ def main():
         else:
             log_message("No existing Vector build detected")
 
-        # Test version checking
-        versions = build_system.core_builder.detector.get_vector_versions()[:2]
-        log_message(f"Version discovery works: {versions}")
+        log_message(f"Pinned release: {pinned_release()}")
 
         # Test dependency sync
         if existing_build:
@@ -182,17 +164,17 @@ def main():
         build_system.core_builder.dep_manager.auto_fix_vector_bindings()
         bindings_result = build_system.core_builder.build_vector_bindings(vector_result)
 
-        # Test Stage 3: Python bindings
-        python_result = build_system.core_builder.build_python_layer(
-            vector_result, bindings_result
-        )
-
-        if bindings_result.success and python_result.success:
+        # Test Stage 3: Python bindings, which only a built crate reaches
+        if (
+            bindings_result.success
+            and build_system.core_builder.build_python_layer(
+                vector_result, bindings_result
+            ).success
+        ):
             log_message("Stages 2-3 completed successfully!")
             sys.exit(0)
-        else:
-            log_message("Stages 2-3 failed")
-            sys.exit(1)
+        log_message("Stages 2-3 failed")
+        sys.exit(1)
 
     if args.clean:
         log_message("Cleaning...")
@@ -207,4 +189,6 @@ def main():
 
 
 if __name__ == "__main__":
+    # SIGTERM unwinds as Ctrl-C does, so a running build's process group is killed.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     main()

@@ -190,9 +190,9 @@ def validate_config(source: dict[str, Any] | str | Path) -> ConfigCheck:
         ModuleNotFoundError: A YAML config was given without the `yaml` extra.
 
     """
-    # Imported here, not at module scope, so this module stays importable on a
-    # build with no compiled extension (`__init__` degrades to stubs there).
-    from ._bindings import validate_vrl
+    # Through the package, whose stand-in names the missing extension on a build
+    # without one. Imported here because the package imports this module.
+    from vector_vrl import validate_vrl
 
     config = _parse(source)
     transforms = config.get("transforms") or {}

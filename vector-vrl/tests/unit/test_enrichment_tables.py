@@ -132,14 +132,3 @@ def test_vrl_cannot_name_a_path_as_a_table(users_csv: Path):
         f'. = get_enrichment_table_record!("{users_csv}", {{"id":"1"}})'
     )
     assert not result.success
-
-
-def test_sandboxed_functions_stay_unavailable():
-    # Enrichment must not have widened what caller-supplied VRL can reach.
-    for call in [
-        '.x = get_env_var!("HOME")',
-        ".x = get_hostname!()",
-        '.x = http_request!("http://169.254.169.254/")',
-        '.x = dns_lookup!("example.com")',
-    ]:
-        assert not validate_vrl(call).success, call

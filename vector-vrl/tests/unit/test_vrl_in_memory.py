@@ -1,400 +1,316 @@
-#!/usr/bin/env python3
-"""
-Comprehensive in-memory VRL tests using real Vector VRL runtime via Rust bindings.
-NO subprocess calls - all execution happens in-memory via PyO3 bindings.
+"""The fixture programs in tests/vrl/, run in-process through the compiled bindings.
+
+Each row pins what one input comes out as. A nested value comes back as JSON
+text, so a row lists it decoded.
 """
 
+import hashlib
 import json
-import sys
-import unittest
 from pathlib import Path
 
-# The package root and src, so running this file as a script finds both.
-_ROOT = Path(__file__).resolve().parents[2]
-sys.path[:0] = [str(_ROOT), str(_ROOT / "src")]
+import pytest
 
-from tests.bindings import require_bindings  # noqa: E402
+from tests.bindings import one_event_each, require_bindings
 
 require_bindings()
 
-from vector_vrl._bindings import (  # noqa: E402
-    execute_vrl,
-    get_vrl_performance,
-    validate_vrl,
+from vector_vrl import execute_vrl  # noqa: E402
+
+PROGRAMS = Path(__file__).parent.parent / "vrl"
+
+ACCESS = '{} - user1 [01/Jan/2025:00:00:00 +0000] "{} {} HTTP/1.1" {} 1234'.format
+
+
+def _decoded(value):
+    if isinstance(value, str) and value.startswith(("{", "[")):
+        return json.loads(value)
+    return value
+
+
+CASES = [
+    pytest.param(
+        "basic_transforms",
+        {
+            "level": "info",
+            "message": "  test log  ",
+            "timestamp": "2025-01-01T00:00:00Z",
+        },
+        {
+            "level": "INFO",
+            "severity_number": 6,
+            "is_problem": False,
+            "message": "test log",
+            "message_length": 8,
+            "timestamp": "2025-01-01T00:00:00Z",
+        },
+        id="basic_info",
+    ),
+    pytest.param(
+        "basic_transforms",
+        {"level": "error", "message": "down", "timestamp": "not a time"},
+        {
+            "level": "ERROR",
+            "severity_number": 3,
+            "is_problem": True,
+            "timestamp_source": "ingest",
+        },
+        id="basic_error_with_a_bad_timestamp",
+    ),
+    pytest.param(
+        "complex_routing",
+        {"level": "ERROR", "service": "api"},
+        {"route": "alerts", "retention_days": 90, "partition_key": "api/high"},
+        id="route_user_facing_error",
+    ),
+    pytest.param(
+        "complex_routing",
+        {"level": "ERROR", "service": "db"},
+        {"route": "errors", "retention_days": 30, "user_facing": False},
+        id="route_internal_error",
+    ),
+    pytest.param(
+        "complex_routing",
+        {"level": "warn", "service": "cache"},
+        {"route": "warnings", "retention_days": 14, "level": "WARN"},
+        id="route_warning",
+    ),
+    pytest.param(
+        "complex_routing",
+        {"level": "DEBUG", "service": "cache"},
+        {"route": "archive", "sample_rate": 0.1},
+        id="route_chatter",
+    ),
+    pytest.param(
+        "complex_routing",
+        {"level": "INFO", "service": "db"},
+        {"route": "default", "retention_days": 7},
+        id="route_default",
+    ),
+    pytest.param(
+        "data_enrichment",
+        {"user_id": 123, "action": "Login", "ip": "192.168.1.100"},
+        {
+            "action": "login",
+            "retention_days": 365,
+            "enrichment": {
+                "action_category": "authentication",
+                "is_sensitive": True,
+                "network_zone": "internal",
+                "source": "data_enrichment_v1",
+                "user_bucket": 3,
+            },
+        },
+        id="enrich_internal_login",
+    ),
+    pytest.param(
+        "data_enrichment",
+        {"user_id": "7", "action": "view", "ip": "8.8.8.8"},
+        {
+            "user_id": 7,
+            "retention_days": 30,
+            "enrichment": {
+                "action_category": "browse",
+                "is_sensitive": False,
+                "network_zone": "external",
+                "source": "data_enrichment_v1",
+                "user_bucket": 7,
+            },
+        },
+        id="enrich_external_view",
+    ),
+    pytest.param(
+        "error_handling",
+        {
+            "json_data": '{"level": "info"}',
+            "log_line": "2025-01-01T00:00:00 INFO Test message",
+        },
+        {
+            "level": "INFO",
+            "decoded": {"level": "info"},
+            "error_handling": {
+                "error_count": 0,
+                "errors": [],
+                "handler": "error_handling_v1",
+                "ok": True,
+            },
+        },
+        id="errors_none",
+    ),
+    pytest.param(
+        "error_handling",
+        {"json_data": "invalid json{", "log_line": "ERROR: Failed"},
+        {"level": "ERROR", "json_data_valid": False},
+        id="errors_bad_json",
+    ),
+    pytest.param(
+        "error_handling",
+        {"status_code_str": "503"},
+        {"status_code": 503, "status_class": "server_error", "level": "UNKNOWN"},
+        id="errors_numeric_string",
+    ),
+    pytest.param(
+        "error_handling",
+        {"status_code_str": "not_a_number"},
+        {"status_code": None, "level": "UNKNOWN"},
+        id="errors_bad_number",
+    ),
+    pytest.param(
+        "log_parsing",
+        {"raw_log": ACCESS("192.168.1.100", "GET", "/api/v1/users", 200)},
+        {
+            "parsed": True,
+            "client_ip": "192.168.1.100",
+            "request_method": "GET",
+            "request_path": "/api/v1/users",
+            "status_code": 200,
+            "response_bytes": 1234,
+            "status_class": "success",
+            "severity": "info",
+        },
+        id="access_log_success",
+    ),
+    pytest.param(
+        "log_parsing",
+        {"raw_log": ACCESS("10.0.0.1", "POST", "/data", 503)},
+        {"status_class": "server_error", "severity": "error"},
+        id="access_log_server_error",
+    ),
+    pytest.param(
+        "log_parsing",
+        {"raw_log": "not an access log"},
+        {"parsed": False, "log_type": "unparsed", "raw_log": "not an access log"},
+        id="access_log_unparsed",
+    ),
+    pytest.param(
+        "metrics_extraction",
+        {"duration_ms": 150, "status_code": 200, "request_count": 100},
+        {
+            "metric_name": "http_request_duration",
+            "metrics": {
+                "duration_seconds": 0.15,
+                "error_count": 0,
+                "extractor": "metrics_extraction_v1",
+                "is_error": False,
+                "latency_bucket": "le_500ms",
+                "outcome": "success",
+                "request_count": 100,
+                "slo_met": True,
+            },
+        },
+        id="metrics_within_slo",
+    ),
+    pytest.param(
+        "metrics_extraction",
+        {"duration_ms": 1500, "status_code": 500, "request_count": 50},
+        {
+            "metrics": {
+                "duration_seconds": 1.5,
+                "error_count": 50,
+                "extractor": "metrics_extraction_v1",
+                "is_error": True,
+                "latency_bucket": "gt_1s",
+                "outcome": "server_error",
+                "request_count": 50,
+                "slo_met": False,
+            },
+        },
+        id="metrics_server_error",
+    ),
+    pytest.param(
+        "vector_0_49_features",
+        {"data": {"nested": {"value": 123}}},
+        {
+            "deep_value": 123,
+            "data_keys": ["nested"],
+            "data_flat": {"nested.value": 123},
+            "compacted": {"kept": "value"},
+            "feature_count": 6,
+        },
+        id="collection_helpers_on_an_object",
+    ),
+    pytest.param(
+        "vector_0_49_features",
+        {"array": [1, 2, 2, 4]},
+        {
+            "array_length": 4,
+            "array_unique": [1, 2, 4],
+            "array_evens": [2, 2, 4],
+            "array_doubled": [2, 4, 4, 8],
+            "feature_count": 6,
+        },
+        id="collection_helpers_on_an_array",
+    ),
+]
+
+
+@pytest.mark.parametrize(("program", "event", "expected"), CASES)
+def test_a_fixture_program_gives_the_expected_event(program, event, expected):
+    vrl = (PROGRAMS / f"{program}.vrl").read_text(encoding="utf-8")
+
+    (out,) = one_event_each(vrl, [json.dumps(event)])
+
+    assert expected.keys() <= out.keys()
+    assert {key: _decoded(out[key]) for key in expected} == expected
+    if program == "vector_0_49_features":
+        assert out["fingerprint"] == hashlib.sha256(out["encoded"].encode()).hexdigest()
+
+
+@pytest.mark.parametrize(
+    ("message", "verdicts"),
+    [
+        pytest.param(
+            "SELECT * FROM users WHERE id=1 UNION SELECT password",
+            {"sql_injection_detected": True, "xss_detected": False},
+            id="sql_injection",
+        ),
+        pytest.param(
+            "<script>alert(1)</script>",
+            {"sql_injection_detected": False, "xss_detected": True},
+            id="cross_site_scripting",
+        ),
+        pytest.param(
+            "Normal log message",
+            {"threat_score": 0, "action": "allow"},
+            id="benign",
+        ),
+    ],
 )
+def test_security_filtering_gives_each_message_its_verdict(message, verdicts):
+    vrl = (PROGRAMS / "security_filtering.vrl").read_text(encoding="utf-8")
 
+    (out,) = one_event_each(vrl, [json.dumps({"message": message})])
 
-def one_event_each(vrl_code: str, logs: list[str]) -> list[dict]:
-    """The event each input came out as, failing on any input that is not ok."""
-    results = execute_vrl(vrl_code, logs)
-    failed = [result.error for result in results if not result.ok]
-    assert not failed, failed
-    events = []
-    for result in results:
-        (event,) = result.events
-        events.append(event)
-    return events
+    security = json.loads(out["security"])
+    assert {key: security[key] for key in verdicts} == verdicts
+    assert out["threat_detected"] is (security["threat_score"] > 0)
 
 
-class TestVRLInMemory(unittest.TestCase):
-    """Test real in-memory VRL execution using Rust bindings"""
+@pytest.mark.parametrize(
+    "log",
+    [
+        "not valid json {",
+        '{"incomplete": ',
+        "Unicode: \u2764\ufe0f \U0001f600",
+        "Quotes: \"test\" 'test'",
+        "Newlines:\nand\ttabs",
+        "x" * 10000,
+    ],
+    ids=["brace_text", "cut_off_json", "unicode", "quotes", "control", "large"],
+)
+def test_a_line_that_is_not_a_json_object_becomes_the_message(log):
+    (out,) = one_event_each(".processed = true\n.size = length!(.message)", [log])
 
-    @classmethod
-    def setUpClass(cls):
-        cls.vrl_dir = Path(__file__).parent.parent / "vrl"
-        if not cls.vrl_dir.exists():
-            raise unittest.SkipTest(f"VRL test files not found at {cls.vrl_dir}")
+    # VRL counts a string's bytes.
+    assert out == {"message": log, "processed": True, "size": len(log.encode())}
 
-    def load_vrl_file(self, filename: str) -> str:
-        """Load VRL code from test file"""
-        vrl_path = self.vrl_dir / filename
-        with open(vrl_path) as f:
-            return f.read()
 
-    def test_basic_transforms_in_memory(self):
-        """Test basic VRL transforms execute in-memory"""
-        vrl_code = self.load_vrl_file("basic_transforms.vrl")
+def test_string_functions_on_a_json_field():
+    vrl = ".up = upcase!(.text)\n.down = downcase!(.text)\n.n = length!(.text)"
 
-        # Test data
-        test_logs = [
-            '{"level": "info", "message": "test log", "timestamp": "2025-01-01T00:00:00Z"}',
-            '{"level": "error", "message": "error log", "timestamp": "2025-01-01T00:00:01Z"}',
-        ]
+    (out,) = one_event_each(vrl, ['{"text": "Hello World"}'])
 
-        # Execute in-memory (no subprocess)
-        results = one_event_each(vrl_code, test_logs)
+    assert (out["up"], out["down"], out["n"]) == ("HELLO WORLD", "hello world", 11)
 
-        self.assertEqual(len(results), 2)
 
-        # Check uppercase transformation
-        for result in results:
-            self.assertIn("level", result)
-            # VRL upcase should transform level to uppercase
-            if "level" in result:
-                level = result["level"]
-                # Check if level was transformed (either uppercase or has meta)
-                self.assertTrue(
-                    level.isupper() or "meta" in result,
-                    f"Expected level to be uppercase or meta to exist, got: {result}",
-                )
-
-    def test_log_parsing_in_memory(self):
-        """Test log parsing VRL executes in-memory"""
-        vrl_code = self.load_vrl_file("log_parsing.vrl")
-
-        # Apache/Nginx log format test data
-        test_logs = [
-            '192.168.1.100 - user1 [01/Jan/2025:00:00:00 +0000] "GET /api/v1/users HTTP/1.1" 200 1234',
-            '10.0.0.1 - admin [01/Jan/2025:00:00:01 +0000] "POST /api/v1/data HTTP/1.1" 201 567',
-        ]
-
-        # Add raw_log wrapper since VRL expects it
-        wrapped_logs = [json.dumps({"raw_log": log}) for log in test_logs]
-
-        # Execute in-memory
-        results = one_event_each(vrl_code, wrapped_logs)
-
-        # Validate parsing occurred
-        self.assertEqual(len(results), 2)
-
-        # log_parsing.vrl deletes raw_log once it has parsed it, so a parsed
-        # event carries client_ip and an unparsed one still carries raw_log.
-        for result in results:
-            self.assertTrue(
-                "client_ip" in result or "raw_log" in result,
-                f"Expected client_ip (parsed) or raw_log (unparsed), got: {result}",
-            )
-
-        # The sample lines are well-formed, so both should parse.
-        self.assertEqual(results[0]["client_ip"], "192.168.1.100")
-        self.assertEqual(results[0]["request_method"], "GET")
-        self.assertEqual(results[0]["request_path"], "/api/v1/users")
-        self.assertEqual(results[0]["status_code"], 200)
-        self.assertEqual(results[0]["status_class"], "success")
-        self.assertEqual(results[1]["client_ip"], "10.0.0.1")
-        self.assertEqual(results[1]["request_method"], "POST")
-        self.assertEqual(results[1]["status_code"], 201)
-
-    def test_security_filtering_in_memory(self):
-        """Test security filtering VRL executes in-memory"""
-        vrl_code = self.load_vrl_file("security_filtering.vrl")
-
-        # Test data with security threats
-        test_logs = [
-            '{"message": "SELECT * FROM users WHERE id=1 UNION SELECT password", "status_code": 200}',
-            '{"message": "<script>alert(1)</script>", "status_code": 403}',
-            '{"message": "Normal log message", "status_code": 200}',
-        ]
-
-        # Execute in-memory
-        results = one_event_each(vrl_code, test_logs)
-
-        # Validate security checks
-        self.assertEqual(len(results), 3)
-
-        # execute_vrl flattens the event, so a nested object arrives as a JSON
-        # string - see docs/reference-python-api.md, "What comes back".
-        verdicts = [json.loads(r["security"]) for r in results]
-
-        # First log should detect SQL injection, and only that.
-        self.assertTrue(verdicts[0]["sql_injection_detected"])
-        self.assertFalse(verdicts[0]["xss_detected"])
-
-        # Second log should detect XSS, and only that.
-        self.assertTrue(verdicts[1]["xss_detected"])
-        self.assertFalse(verdicts[1]["sql_injection_detected"])
-
-        # Third log is benign and must not trip any detector.
-        self.assertFalse(results[2]["threat_detected"])
-        self.assertEqual(verdicts[2]["threat_score"], 0)
-        self.assertEqual(verdicts[2]["action"], "allow")
-
-    def test_error_handling_in_memory(self):
-        """Test error handling VRL executes in-memory"""
-        vrl_code = self.load_vrl_file("error_handling.vrl")
-
-        # Test data with errors and edge cases
-        test_logs = [
-            '{"json_data": "{\\"level\\": \\"INFO\\"}", "log_line": "2025-01-01T00:00:00 INFO Test message"}',
-            '{"json_data": "invalid json{", "log_line": "ERROR: Failed"}',
-            '{"status_code_str": "200"}',
-            '{"status_code_str": "not_a_number"}',
-        ]
-
-        # Execute in-memory
-        results = one_event_each(vrl_code, test_logs)
-
-        # Validate error handling
-        self.assertEqual(len(results), 4)
-
-        # The program captures its own errors, so every event carries its report.
-        for result in results:
-            self.assertIn("error_handling", result)
-
-    def test_data_enrichment_in_memory(self):
-        """Test data enrichment VRL executes in-memory"""
-        vrl_code = self.load_vrl_file("data_enrichment.vrl")
-
-        # Test data for enrichment
-        test_logs = [
-            '{"user_id": 123, "action": "login", "ip": "192.168.1.100"}',
-            '{"user_id": 456, "action": "purchase", "ip": "10.0.0.1"}',
-        ]
-
-        # Execute in-memory
-        results = one_event_each(vrl_code, test_logs)
-
-        self.assertEqual(len(results), 2)
-
-        # Check that enrichment occurred
-        for result in results:
-            self.assertIn("user_id", result)
-            # Should have enrichment metadata or processing timestamp
-            self.assertTrue(
-                "enrichment" in result
-                or "processed_at" in result
-                or "timestamp" in result
-            )
-
-    def test_vrl_validation_in_memory(self):
-        """Test VRL syntax validation using real VRL compiler"""
-        # Valid VRL. upcase is fallible against an untyped field, so the
-        # infallible form needs the ! variant.
-        valid_vrl = """
-        .level = upcase!(.level)
-        .timestamp = now()
-        """
-
-        result = validate_vrl(valid_vrl)
-        self.assertTrue(result.success)
-        self.assertIsNone(result.error)
-
-        # Invalid VRL
-        invalid_vrl = """
-        this is not valid VRL syntax
-        """
-
-        result = validate_vrl(invalid_vrl)
-        self.assertFalse(result.success)
-        self.assertIsNotNone(result.error)
-        self.assertEqual(result.error_type, "compilation_error")
-
-    def test_vrl_performance_in_memory(self):
-        """Test VRL performance metrics using real execution"""
-        vrl_code = """
-        .processed = true
-        .timestamp = now()
-        """
-
-        test_logs = ["test message"] * 10
-
-        # Get performance metrics
-        metrics = get_vrl_performance(vrl_code, test_logs, iterations=100)
-
-        self.assertIn("events_per_second", metrics)
-        self.assertIn("processing_time_seconds", metrics)
-        self.assertIn("total_events", metrics)
-        self.assertIn("thg_score", metrics)
-
-        # Should process events
-        self.assertEqual(metrics["total_events"], 1000)  # 10 logs * 100 iterations
-        self.assertGreater(metrics["events_per_second"], 0)
-
-    def test_complex_routing_in_memory(self):
-        """Test complex routing VRL executes in-memory"""
-        vrl_code = self.load_vrl_file("complex_routing.vrl")
-
-        # Test data for routing
-        test_logs = [
-            '{"level": "ERROR", "service": "api", "message": "API error"}',
-            '{"level": "INFO", "service": "db", "message": "DB connected"}',
-            '{"level": "WARN", "service": "cache", "message": "Cache miss"}',
-        ]
-
-        # Execute in-memory
-        results = one_event_each(vrl_code, test_logs)
-
-        # Validate routing logic
-        self.assertEqual(len(results), 3)
-
-        # Check that routing metadata was added
-        for result in results:
-            self.assertTrue(
-                "level" in result or "route" in result or "service" in result
-            )
-
-    def test_metrics_extraction_in_memory(self):
-        """Test metrics extraction VRL executes in-memory"""
-        vrl_code = self.load_vrl_file("metrics_extraction.vrl")
-
-        # Test data with metrics
-        test_logs = [
-            '{"duration_ms": 150, "status_code": 200, "request_count": 100}',
-            '{"duration_ms": 500, "status_code": 500, "request_count": 50}',
-        ]
-
-        # Execute in-memory
-        results = one_event_each(vrl_code, test_logs)
-
-        # Validate metrics extraction
-        self.assertEqual(len(results), 2)
-
-        # Check metrics fields
-        for result in results:
-            self.assertTrue("duration_ms" in result or "metrics" in result)
-
-    def test_vector_0_49_features_in_memory(self):
-        """Test Vector 0.49 features VRL executes in-memory"""
-        vrl_code = self.load_vrl_file("vector_0_49_features.vrl")
-
-        # Test data for Vector 0.49 features
-        test_logs = [
-            '{"data": {"nested": {"value": 123}}}',
-            '{"array": [1, 2, 3, 4, 5]}',
-        ]
-
-        # Execute in-memory
-        results = one_event_each(vrl_code, test_logs)
-
-        # Validate execution (features might not all be supported)
-        self.assertGreater(len(results), 0)
-
-
-class TestVRLEdgeCasesInMemory(unittest.TestCase):
-    """Test edge cases with in-memory VRL execution"""
-
-    def test_empty_input(self):
-        """Test handling of empty input"""
-        vrl_code = ".processed = true"
-        results = execute_vrl(vrl_code, [])
-        self.assertEqual(len(results), 0)
-
-    def test_malformed_json(self):
-        """Test handling of malformed JSON"""
-        vrl_code = """
-        .processed = true
-        """
-
-        test_logs = [
-            "not valid json {",
-            '{"incomplete": ',
-        ]
-
-        # Should handle gracefully (either parse as plain text or error)
-        results = one_event_each(vrl_code, test_logs)
-        self.assertEqual(len(results), 2)
-
-    def test_large_payload(self):
-        """Test handling of large payloads"""
-        # length() is fallible against an untyped field, so the assignment has
-        # to handle the error or the whole program fails to compile.
-        vrl_code = ".size = length!(.message)"
-
-        # Large message
-        large_message = "x" * 10000
-        test_logs = [json.dumps({"message": large_message})]
-
-        results = one_event_each(vrl_code, test_logs)
-        self.assertEqual(len(results), 1)
-        if "size" in results[0]:
-            self.assertEqual(results[0]["size"], 10000)
-
-    def test_special_characters(self):
-        """Test handling of special characters"""
-        vrl_code = ".processed = true"
-
-        test_logs = [
-            json.dumps({"message": "Unicode: \u2764\ufe0f \U0001f600"}),
-            json.dumps({"message": "Quotes: \"test\" 'test'"}),
-            json.dumps({"message": "Newlines:\nand\ttabs"}),
-        ]
-
-        results = one_event_each(vrl_code, test_logs)
-        self.assertEqual(len(results), 3)
-
-
-def run_tests():
-    """Run all in-memory VRL tests"""
-    print("Running In-Memory VRL Tests")
-    print("=" * 60)
-    print("Using: Real Vector VRL runtime via Rust bindings")
-    print("Mode: In-process execution (NO subprocess calls)")
-    print("=" * 60)
-
-    # Create test suite
-    loader = unittest.TestLoader()
-    suite = unittest.TestSuite()
-
-    # Add all test classes
-    suite.addTests(loader.loadTestsFromTestCase(TestVRLInMemory))
-    suite.addTests(loader.loadTestsFromTestCase(TestVRLEdgeCasesInMemory))
-
-    # Run tests
-    runner = unittest.TextTestRunner(verbosity=2)
-    result = runner.run(suite)
-
-    # Summary
-    print("\n" + "=" * 60)
-    print("IN-MEMORY VRL TEST SUMMARY")
-    print("=" * 60)
-    print(f"Tests Run: {result.testsRun}")
-    print(f"Failures: {len(result.failures)}")
-    print(f"Errors: {len(result.errors)}")
-    print(f"Skipped: {len(result.skipped)}")
-
-    if result.wasSuccessful():
-        print("All in-memory tests passed!")
-        print("VRL execution happens entirely in-memory via Rust bindings")
-        print("No subprocess overhead - maximum performance!")
-    else:
-        print("Some tests failed")
-        for failure in result.failures:
-            print(f"  FAIL: {failure[0]}")
-        for error in result.errors:
-            print(f"  ERROR: {error[0]}")
-
-    return 0 if result.wasSuccessful() else 1
-
-
-if __name__ == "__main__":
-    sys.exit(run_tests())
+def test_no_input_gives_no_result():
+    assert execute_vrl(".processed = true", []) == []

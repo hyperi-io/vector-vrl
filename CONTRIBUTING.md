@@ -68,11 +68,13 @@ A PR from a fork runs the commit-message check and skips every other job, so mos
 
 ## Maintainers
 
-Each component has commit-msg and pre-push hooks, in `vector-vrl/.githooks/`, `vector-bindings/.githooks/` and `build/.githooks/`. There's no root `.githooks/`. The hooks enforce Conventional Commits. Point git at the one for the component you're working in:
+The commit-msg hook in `.githooks/` enforces Conventional Commits, and the pre-push hook holds a bare `git push` in favour of `hyperi-ci push`. Turn both on:
 
 ```bash
-git config core.hooksPath vector-vrl/.githooks   # or vector-bindings/, build/
+git config core.hooksPath .githooks
 ```
+
+A clone that points `core.hooksPath` at a component's `.githooks/` runs neither hook until you run this.
 
 To publish `vector-vrl` to PyPI, push to `main` with a `Release: true` trailer on the HEAD commit, or run the workflow by hand through `workflow_dispatch`. The `plan` job in `.github/workflows/ci.yml` reads the trailer and gates the `tag-and-release` job on it. Every other push runs quality and test and stops there. Version, CHANGELOG.md and git tags are semantic-release's, never hand-set.
 
@@ -106,7 +108,7 @@ One PyPI wheel built from a three-component checkout. The repo and the package s
 |---|---|
 | `vector-bindings/` | Rust crate (PyO3) that compiles and runs VRL. `src/lib.rs` is the Python API, `enrichment.rs` and `secrets.rs` add the VRL functions the `vrl` crate lacks, `nesting.rs` is the bracket guard. A signature change here changes the public API, so update [docs/reference-python-api.md](docs/reference-python-api.md) in the same commit |
 | `vector-vrl/` | The package that ships to PyPI. maturin builds it, not setuptools |
-| `build/` | Tooling run in place, never imported: the `./build/build` orchestrator, `vector_pin.py` for the Vector test pin, `wheel_smoke_check.py` for CI's installed-wheel check, and `vrl-examples-probe/`, which dumps VRL's upstream examples for the tests |
+| `build/` | Tooling run in place, never imported: the `./build/build` orchestrator, `vector_pin.py` for the Vector test pin and CI's install of it, `wheel_smoke_check.py` for CI's installed-wheel check, and `vrl-examples-probe/`, which dumps VRL's upstream examples for the tests |
 | `Makefile` | The one thing the root is a working directory for |
 | `docs/` | Architecture, building and testing, the orchestrator, the Python API reference |
 
@@ -121,11 +123,11 @@ make test       # tests
 make build      # the vector-vrl wheel
 ```
 
-The narrower targets are `quality-rust`, `quality-python`, `test-rust` and `test-python`. Each runs `cd <component> && uvx --python 3.15 hyperi-ci run <stage> -C .`, since hyperi-ci has no multi-component repo model. hyperi-ci runs as its own tool, because inside a component's env uv resolves the newest release that env's Python allows, which can be months old. `.github/workflows/ci.yml` calls the same targets, one job per language, rather than hyperi-ci's reusable workflow, which assumes the checkout root is the project and has no wheel matrix.
+The narrower targets are `quality-rust`, `quality-python`, `quality-docs`, `test-rust` and `test-python`. Apart from `quality-docs`, which lints the docs from the root, each runs `cd <component>` and then the root `Makefile`'s `$(HYPERCI) run <stage> -C .` (`uvx --refresh`), since hyperi-ci has no multi-component repo model. hyperi-ci runs as its own tool, because inside a component's env uv resolves the newest release that env's Python allows, which can be months old. `.github/workflows/ci.yml` calls the same targets, one job per language, rather than hyperi-ci's reusable workflow, which assumes the checkout root is the project and has no wheel matrix.
 
 A local passing run can mislead three ways, all silent:
 
-- The gitignored `.so` under `vector-vrl/src/vector_vrl/_bindings/` isn't rebuilt when the Rust changes, and tests needing it skip when it's missing. Under `$CI` that's a failure.
+- The gitignored `.so` under `vector-vrl/src/vector_vrl/_bindings/` isn't rebuilt when the Rust changes (`make test` rebuilds it), and tests needing it skip when it's missing. Under `$CI` that's a failure.
 - Tests using the `vector_runner` fixture fall back from a local binary to docker to a skip, and the integration tests skip with no `vector` on PATH. Under `$CI` either skip is a failure, and CI installs the version pinned in `vector-vrl/tests/conftest.py`.
 - The wheel smoke check skips the cross-built macOS x86_64 leg.
 
@@ -138,8 +140,8 @@ Detail: [docs/how-to-build-and-test.md](docs/how-to-build-and-test.md).
 | Edit `lib.rs`, then run the Python tests | `maturin develop --release` in `vector-vrl/` first | The tree's `.so` is stale and gives the old behaviour with no warning |
 | `pip install .` in `vector-vrl/` | `maturin build --release` | `manifest-path` points at `../vector-bindings/Cargo.toml`, so installing compiles the crate |
 | A bare `uvx hyperi-ci` at the root | The `make` targets | It resolves pytest against PATH, not the component's venv. Dies on `unrecognized arguments: --cov=...`, or reports 0% from the wrong directory |
-| A Python fenced block in either README as illustration | Runnable code | `vector-vrl/tests/unit/test_readme_examples.py` executes every Python block in both READMEs, skipping `>>>` transcripts |
-| Run `./build/build`, then commit everything | Read `git diff vector-bindings/Cargo.toml` first | Its dependency sync rewrites the `serde_json` line to the version in Vector's workspace |
+| A Python fenced block in either README as illustration | Runnable code | `vector-vrl/tests/unit/test_readme_examples.py` runs every Python block in both READMEs and compares each `# ...` line with the output |
+| Run `./build/build`, then commit everything | Read `git diff vector-bindings/Cargo.toml` first | Its dependency sync rewrites the `serde` and `serde_json` lines to the versions in Vector's workspace |
 | Trust the `# vX.Y.Z` comment on a pinned action SHA | `gh api repos/<owner>/<repo>/commits/<sha>` | Nothing checks the comment against the SHA |
 
 ### Where this sits

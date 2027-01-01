@@ -79,6 +79,35 @@ def _is_property(fn: ast.FunctionDef) -> bool:
     )
 
 
+def _stub_keys(name: str) -> list[str]:
+    """The keys the stub's `name` TypedDict declares."""
+    node = _stub_top_level(_stub_module())[name]
+    return sorted(
+        field.target.id
+        for field in node.body
+        if isinstance(field, ast.AnnAssign) and isinstance(field.target, ast.Name)
+    )
+
+
+def test_stub_typed_dicts_have_the_keys_the_module_returns(tmp_path):
+    pipeline = bindings.Vector({})
+    (tmp_path / "rows.csv").write_text("id\n1\n", encoding="utf-8")
+    bindings.register_enrichment_table("rows", "file", str(tmp_path / "rows.csv"))
+    try:
+        (table,) = bindings.list_enrichment_tables()
+    finally:
+        bindings.clear_enrichment_tables()
+
+    returned = {
+        "_VectorStats": pipeline.get_stats(),
+        "_PerformanceMetrics": bindings.get_vrl_performance(".x = 1", ["{}"], 1),
+        "_EnrichmentTableInfo": table,
+    }
+
+    for name, value in returned.items():
+        assert _stub_keys(name) == sorted(value), name
+
+
 def test_stub_all_matches_the_modules_all():
     """`import *` obeys `__all__`, so the two lists must agree exactly."""
     assert _stub_all(_stub_module()) == sorted(bindings.__all__)
@@ -104,8 +133,19 @@ def test_each_export_matches_its_stub(name):
     assert _public(members) == _public(dir(runtime))
 
     init = members.get("__init__")
+    # A class Python can build takes parameters at runtime.
+    if runtime.__text_signature__ is not None:
+        assert init is not None, f"{name} has no __init__ in the stub"
     if init is not None:
         assert _stub_params(init, drop_self=True) == _runtime_params(runtime)
+
+    if runtime.__hash__ is None:
+        declared = [n.target.id for n in node.body if isinstance(n, ast.AnnAssign)]
+        assert "__hash__" in declared, f"the stub leaves {name} hashable"
+
+    for function in members.values():
+        arguments = function.args
+        assert not (arguments.kwonlyargs or arguments.vararg or arguments.kwarg)
 
     for member_name in _public(members):
         stub_member = members[member_name]

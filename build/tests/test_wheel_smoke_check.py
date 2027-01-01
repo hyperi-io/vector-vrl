@@ -7,12 +7,18 @@ interpreter and a real compiled extension, so they are exercised by the
 CI job that runs this script against the built dist/, not here.
 """
 
+import sys
 import zipfile
 from pathlib import Path
 
 import pytest
 
-from wheel_smoke_check import _python_version_for, _requires_python_floor, _tag_version
+from wheel_smoke_check import (
+    _python_version_for,
+    _requires_python_floor,
+    _tag_version,
+    main,
+)
 
 
 def _wheel(tmp_path: Path, name: str, requires_python: str | None) -> Path:
@@ -65,6 +71,15 @@ class TestRequiresPythonFloor:
     def test_none_when_the_bound_has_no_lower_half(self, tmp_path):
         wheel = _wheel(tmp_path, "vector_vrl-1.0.8-cp312-abi3-linux_x86_64.whl", "<4.0")
         assert _requires_python_floor(wheel) is None
+
+
+def test_a_folder_holding_two_wheels_is_refused(tmp_path, monkeypatch, capsys):
+    for tag in ("cp312", "cp314"):
+        _wheel(tmp_path, f"vector_vrl-1.0.8-{tag}-abi3-linux_x86_64.whl", None)
+    monkeypatch.setattr(sys, "argv", ["wheel_smoke_check.py", str(tmp_path)])
+
+    assert main() == 1
+    assert "expected one wheel" in capsys.readouterr().err
 
 
 class TestPythonVersionFor:

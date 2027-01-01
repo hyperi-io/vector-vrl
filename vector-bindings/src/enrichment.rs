@@ -12,7 +12,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use vrl::compiler::prelude::*;
 
@@ -22,11 +22,7 @@ use crate::json_to_vrl_value;
 /// alive without taking the registry lock on every event.
 type TableMap = BTreeMap<String, Arc<EnrichmentTable>>;
 
-static REGISTRY: OnceLock<Arc<RwLock<TableMap>>> = OnceLock::new();
-
-fn registry() -> &'static Arc<RwLock<TableMap>> {
-    REGISTRY.get_or_init(|| Arc::new(RwLock::new(TableMap::new())))
-}
+static REGISTRY: RwLock<TableMap> = RwLock::new(TableMap::new());
 
 /// Read the registry, recovering from a writer panic rather than propagating it
 /// into the Python caller as an unrelated panic.
@@ -393,17 +389,17 @@ pub(crate) fn register_table(
         "geoip" => EnrichmentTable::Geoip(GeoipTable::load(path)?),
         other => return Err(format!("unknown enrichment table kind {other:?}")),
     };
-    write_tables(registry()).insert(name.to_string(), Arc::new(table));
+    write_tables(&REGISTRY).insert(name.to_string(), Arc::new(table));
     Ok(())
 }
 
 pub(crate) fn clear_tables() {
-    write_tables(registry()).clear();
+    write_tables(&REGISTRY).clear();
 }
 
 /// (name, kind, path, row count) for every registered table, name-ordered.
 pub(crate) fn list_tables() -> Vec<(String, &'static str, String, Option<usize>)> {
-    read_tables(registry())
+    read_tables(&REGISTRY)
         .iter()
         .map(|(name, table)| {
             (
@@ -419,12 +415,8 @@ pub(crate) fn list_tables() -> Vec<(String, &'static str, String, Option<usize>)
 /// The two enrichment functions, ready to append to `vrl::stdlib::all()`.
 pub(crate) fn functions() -> Vec<Box<dyn Function>> {
     vec![
-        Box::new(GetEnrichmentTableRecord {
-            registry: Arc::clone(registry()),
-        }),
-        Box::new(FindEnrichmentTableRecords {
-            registry: Arc::clone(registry()),
-        }),
+        Box::new(GetEnrichmentTableRecord),
+        Box::new(FindEnrichmentTableRecords),
     ]
 }
 
@@ -501,6 +493,7 @@ impl DiagnosticMessage for UnknownTable {
 }
 
 /// The arguments both enrichment functions take, resolved at compile time.
+#[derive(Debug, Clone)]
 struct CompiledArgs {
     table: String,
     data: Arc<EnrichmentTable>,
@@ -516,18 +509,17 @@ struct CompiledArgs {
 /// the runtime never takes the registry lock and a later `clear_enrichment_tables`
 /// cannot pull the data out from under an already-compiled program.
 fn compile_args(
-    lock: &RwLock<TableMap>,
     state: &TypeState,
     arguments: &ArgumentList,
 ) -> Result<CompiledArgs, Box<dyn DiagnosticMessage>> {
-    let tables = read_tables(lock);
+    let tables = read_tables(&REGISTRY);
 
     // required_literal forces `table` to be a compile-time constant, so VRL can
     // never compute a table name - let alone a path - at runtime.
-    let table = arguments
-        .required_literal("table", state)?
+    let table = arguments.required_literal("table", state)?;
+    let table = table
         .try_bytes_utf8_lossy()
-        .expect("the table parameter is declared kind::BYTES")
+        .map_err(|error| Box::new(error) as Box<dyn DiagnosticMessage>)?
         .into_owned();
 
     // An unregistered name fails HERE, at compile time, which is what makes
@@ -595,10 +587,24 @@ fn resolve_lookup(
     Ok((conditions, select))
 }
 
-#[derive(Debug)]
-pub(crate) struct GetEnrichmentTableRecord {
-    registry: Arc<RwLock<TableMap>>,
+impl CompiledArgs {
+    /// The rows of the table that match this event's condition.
+    fn rows(&self, ctx: &mut Context, wanted: Wanted) -> ExpressionResult<Vec<ObjectMap>> {
+        let (conditions, select) = resolve_lookup(&self.condition, self.select.as_deref(), ctx)?;
+        self.data
+            .find_rows(
+                self.index.as_deref(),
+                &conditions,
+                self.case_sensitive,
+                select.as_deref(),
+                wanted,
+            )
+            .map_err(ExpressionError::from)
+    }
 }
+
+#[derive(Debug)]
+pub(crate) struct GetEnrichmentTableRecord;
 
 impl Function for GetEnrichmentTableRecord {
     fn identifier(&self) -> &'static str {
@@ -652,53 +658,24 @@ impl Function for GetEnrichmentTableRecord {
         _ctx: &mut FunctionCompileContext,
         arguments: ArgumentList,
     ) -> Compiled {
-        let args = compile_args(&self.registry, state, &arguments)?;
-        Ok(GetEnrichmentTableRecordFn {
-            table: args.table,
-            data: args.data,
-            index: args.index,
-            condition: args.condition,
-            select: args.select,
-            case_sensitive: args.case_sensitive,
-        }
-        .into())
+        Ok(GetEnrichmentTableRecordFn(compile_args(state, &arguments)?).into())
     }
 }
 
 #[derive(Debug, Clone)]
-struct GetEnrichmentTableRecordFn {
-    table: String,
-    data: Arc<EnrichmentTable>,
-    index: Option<Arc<RowIndex>>,
-    condition: BTreeMap<KeyString, expression::Expr>,
-    select: Option<Box<dyn Expression>>,
-    case_sensitive: bool,
-}
+struct GetEnrichmentTableRecordFn(CompiledArgs);
 
 impl FunctionExpression for GetEnrichmentTableRecordFn {
     fn resolve(&self, ctx: &mut Context) -> Resolved {
-        let (conditions, select) = resolve_lookup(&self.condition, self.select.as_deref(), ctx)?;
-        let mut rows = self
-            .data
-            .find_rows(
-                self.index.as_deref(),
-                &conditions,
-                self.case_sensitive,
-                select.as_deref(),
-                Wanted::One,
-            )
-            .map_err(ExpressionError::from)?;
+        let table = &self.0.table;
+        let mut rows = self.0.rows(ctx, Wanted::One)?;
 
         if rows.len() > 1 {
-            return Err(format!(
-                "More than one row found in enrichment table {:?}",
-                self.table
-            )
-            .into());
+            return Err(format!("More than one row found in enrichment table {table:?}").into());
         }
         match rows.pop() {
             Some(row) => Ok(Value::Object(row)),
-            None => Err(format!("No rows found in enrichment table {:?}", self.table).into()),
+            None => Err(format!("No rows found in enrichment table {table:?}").into()),
         }
     }
 
@@ -708,9 +685,7 @@ impl FunctionExpression for GetEnrichmentTableRecordFn {
 }
 
 #[derive(Debug)]
-pub(crate) struct FindEnrichmentTableRecords {
-    registry: Arc<RwLock<TableMap>>,
-}
+pub(crate) struct FindEnrichmentTableRecords;
 
 impl Function for FindEnrichmentTableRecords {
     fn identifier(&self) -> &'static str {
@@ -756,40 +731,16 @@ impl Function for FindEnrichmentTableRecords {
         _ctx: &mut FunctionCompileContext,
         arguments: ArgumentList,
     ) -> Compiled {
-        let args = compile_args(&self.registry, state, &arguments)?;
-        Ok(FindEnrichmentTableRecordsFn {
-            data: args.data,
-            index: args.index,
-            condition: args.condition,
-            select: args.select,
-            case_sensitive: args.case_sensitive,
-        }
-        .into())
+        Ok(FindEnrichmentTableRecordsFn(compile_args(state, &arguments)?).into())
     }
 }
 
 #[derive(Debug, Clone)]
-struct FindEnrichmentTableRecordsFn {
-    data: Arc<EnrichmentTable>,
-    index: Option<Arc<RowIndex>>,
-    condition: BTreeMap<KeyString, expression::Expr>,
-    select: Option<Box<dyn Expression>>,
-    case_sensitive: bool,
-}
+struct FindEnrichmentTableRecordsFn(CompiledArgs);
 
 impl FunctionExpression for FindEnrichmentTableRecordsFn {
     fn resolve(&self, ctx: &mut Context) -> Resolved {
-        let (conditions, select) = resolve_lookup(&self.condition, self.select.as_deref(), ctx)?;
-        let rows = self
-            .data
-            .find_rows(
-                self.index.as_deref(),
-                &conditions,
-                self.case_sensitive,
-                select.as_deref(),
-                Wanted::All,
-            )
-            .map_err(ExpressionError::from)?;
+        let rows = self.0.rows(ctx, Wanted::All)?;
         Ok(Value::Array(rows.into_iter().map(Value::Object).collect()))
     }
 
@@ -801,7 +752,7 @@ impl FunctionExpression for FindEnrichmentTableRecordsFn {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{compile_vrl_program, execute_vrl_on_event, only, vrl_value_to_json};
+    use crate::{compile_vrl_program, execute_vrl_on_event, only};
     use std::sync::Mutex;
 
     /// The registry is process-global, so the enrichment tests take turns.
@@ -847,9 +798,9 @@ mod tests {
 
     fn run(vrl: &str) -> Result<serde_json::Value, String> {
         let program = compile_vrl_program(vrl)?;
-        execute_vrl_on_event(&program, r#"{"message":"seed"}"#, &BTreeMap::new())
-            .result
-            .map(|events| vrl_value_to_json(only(events)))
+        let events =
+            execute_vrl_on_event(&program, r#"{"message":"seed"}"#, &BTreeMap::new()).result?;
+        serde_json::to_value(only(events)).map_err(|e| e.to_string())
     }
 
     #[test]
@@ -1058,7 +1009,7 @@ mod tests {
         ] {
             compile_vrl_program(vrl).expect("compiles");
         }
-        let tables = read_tables(registry());
+        let tables = read_tables(&REGISTRY);
         let Some(EnrichmentTable::File(table)) = tables.get("users").map(Arc::as_ref) else {
             panic!("users is a file table");
         };

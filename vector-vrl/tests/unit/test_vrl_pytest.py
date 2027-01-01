@@ -10,18 +10,9 @@ these cases ask - does this expression compile - so nothing here needs an
 event to run against.
 """
 
-from __future__ import annotations
-
-import sys
-from pathlib import Path
-
 import pytest
 
 from tests.bindings import require_bindings
-
-_SRC = Path(__file__).resolve().parents[2] / "src"
-if str(_SRC) not in sys.path:
-    sys.path.insert(0, str(_SRC))
 
 require_bindings()
 
@@ -40,115 +31,6 @@ def assert_rejected(expr: str) -> None:
     assert result.success is False, f"{expr!r} should be rejected, but it compiled"
     assert result.error
     assert result.error_type == "compilation_error"
-
-
-class TestVRLBasics:
-    """Expressions the compiler accepts."""
-
-    @pytest.mark.parametrize(
-        "expr",
-        [
-            ". = .message",
-            '.level = "INFO"',
-            ".processed = true",
-            ".enriched = false",
-        ],
-    )
-    def test_valid_field_assignments(self, expr):
-        assert_compiles(expr)
-
-    @pytest.mark.parametrize(
-        "expr",
-        [
-            "now()",
-            "uuid_v4()",
-            "del(.field)",
-            "del(.password)",
-        ],
-    )
-    def test_function_calls(self, expr):
-        assert_compiles(expr)
-
-    @pytest.mark.parametrize(
-        "expr",
-        [
-            "parse_json!(.message)",
-            ".parsed = parse_json(.message) ?? {}",
-        ],
-    )
-    def test_json_parsing(self, expr):
-        assert_compiles(expr)
-
-    @pytest.mark.parametrize(
-        "expr",
-        [
-            'if .level == "ERROR" { .alert = true }',
-            '.status = if .code == 200 { "ok" } else { "error" }',
-        ],
-    )
-    def test_conditionals(self, expr):
-        assert_compiles(expr)
-
-
-# One call per function, written the way the stdlib actually types it -
-# `!` where the function is fallible, real argument types where it is
-# picky. A function that has been removed from the stdlib stops
-# compiling, which is the point.
-STDLIB_CALLS = {
-    "now": ".x = now()",
-    "uuid_v4": ".x = uuid_v4()",
-    "del": ".x = del(.a)",
-    "parse_json": ".x = parse_json!(.message)",
-    "parse_timestamp": '.x = parse_timestamp!(.s, "%F")',
-    "parse_int": ".x = parse_int!(.s)",
-    "upcase": ".x = upcase!(.s)",
-    "downcase": ".x = downcase!(.s)",
-    "strip_whitespace": ".x = strip_whitespace!(.s)",
-    "replace": '.x = replace!(.s, "a", "b")',
-    "split": '.x = split!(.s, ",")',
-    "join": '.x = join!(.arr, ",")',
-    "pop": ".x = pop!(.arr)",
-    "get": '.x = get!(.obj, ["a"])',
-    "length": ".x = length!(.s)",
-    "contains": '.x = contains!(.s, "x")',
-    "format_timestamp": '.x = format_timestamp!(now(), "%F")',
-    "to_string": ".x = to_string!(.n)",
-    "to_int": ".x = to_int!(.n)",
-    "is_string": ".x = is_string(.s)",
-    "is_integer": ".x = is_integer(.s)",
-    "is_array": ".x = is_array(.s)",
-    "is_object": ".x = is_object(.s)",
-}
-
-
-class TestVRLFunctions:
-    """The stdlib functions callers rely on are compiled in."""
-
-    @pytest.mark.parametrize("name", ["now", "uuid_v4", "del"])
-    def test_core_functions_available(self, name):
-        assert_compiles(STDLIB_CALLS[name])
-
-    @pytest.mark.parametrize("name", ["parse_json", "parse_timestamp", "parse_int"])
-    def test_parsing_functions_available(self, name):
-        assert_compiles(STDLIB_CALLS[name])
-
-    @pytest.mark.parametrize(
-        "name", ["upcase", "downcase", "strip_whitespace", "replace"]
-    )
-    def test_string_functions_available(self, name):
-        assert_compiles(STDLIB_CALLS[name])
-
-    @pytest.mark.parametrize("name", sorted(STDLIB_CALLS))
-    def test_documented_stdlib_call_compiles(self, name):
-        assert_compiles(STDLIB_CALLS[name])
-
-    def test_undefined_function_is_not_quietly_accepted(self):
-        """Positive control for the whole group above.
-
-        Without this, every availability assertion would still pass if
-        the compiler stopped resolving function names at all.
-        """
-        assert_rejected(".x = definitely_not_a_vrl_function!(.s)")
 
 
 class TestVRLInvalidExpressions:

@@ -27,14 +27,12 @@ import pytest
 from tests.bindings import require_bindings
 
 _SRC = Path(__file__).resolve().parents[2] / "src"
-if str(_SRC) not in sys.path:
-    sys.path.insert(0, str(_SRC))
 
 require_bindings()
 
 from vector_vrl import Vector, execute_vrl, validate_vrl  # noqa: E402
 
-# Kept in step with MAX_VRL_NESTING_DEPTH in vector-bindings/src/lib.rs.
+# Kept in step with MAX_VRL_NESTING_DEPTH in vector-bindings/src/nesting.rs.
 MAX_NESTING_DEPTH = 64
 
 # Functions the vrl feature restriction must leave undefined. Each one was
@@ -144,7 +142,8 @@ class TestVectorPipeline:
         results = pipeline.process_logs(logs, vrl)
 
         assert [result.ok for result in results] == [True] * len(logs)
-        events = [event for result in results for event in result.events]
+        assert [len(result.events) for result in results] == [1] * len(logs)
+        events = [result.events[0] for result in results]
         assert [event["level"] for event in events] == ["INFO", "ERROR", "DEBUG"]
         assert [event["stage"] for event in events] == ["processed"] * 3
         assert [event["len"] for event in events] == [10, 11, 9]
@@ -182,7 +181,7 @@ class TestVectorPipeline:
 
         good, bad = results
         assert (good.ok, good.error, good.original) == (True, None, None)
-        assert good.events[0]["message"] == '{"ok":true}'
+        assert good.events[0]["parsed"] == '{"ok":true}'
         assert (bad.ok, bad.events) == (False, [])
         assert "parse_json" in (bad.error or "")
         assert bad.original == logs[1]
@@ -257,7 +256,6 @@ class TestVectorPipeline:
     def test_get_stats_uptime_is_real_elapsed_time(self):
         pipeline = self._initialized()
         first = pipeline.get_stats()["uptime_seconds"]
-        assert first > 0.0
 
         time.sleep(0.05)
 

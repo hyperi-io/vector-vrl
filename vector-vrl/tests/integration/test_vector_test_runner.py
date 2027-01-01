@@ -194,6 +194,17 @@ def test_benchmark_counts_events_a_program_drops(vector_binary):
     )
 
 
+def test_benchmark_counts_an_empty_event_as_processed(vector_binary):
+    from vector_vrl.thg_performance import THGPerformanceAssessor
+
+    result = THGPerformanceAssessor(vector_binary).assess_pattern_performance(
+        "empties", ". = {}", ['{"n": 1}'], iterations=2
+    )
+
+    assert result.metrics.total_events_processed == 2
+    assert result.metrics.error_rate_percent == 0
+
+
 def test_benchmark_scores_the_patterns_it_is_given(vector_binary):
     """Two patterns, each a real Vector run."""
     pytest.importorskip("yaml")

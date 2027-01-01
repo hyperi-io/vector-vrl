@@ -2,6 +2,7 @@
 db-urls = ["https://github.com/rustsec/advisory-db"]
 unmaintained = "all"
 yanked = "deny"
+# vrl also pulls in ciborium, with no release since January 2024, and lazy_static (through jsonschema and woothee). Neither has a RustSec advisory, so neither needs an entry.
 ignore = [
     # vrl -> serde_yaml_ng -> unsafe-libyaml, on vrl's normal and build edges both.
     { id = "RUSTSEC-2024-0449", reason = "unsafe-libyaml is unmaintained, not a vulnerability, and has no safe upgrade. vrl's build.rs parses its bundled regex YAML through it, and so does vrl's parse_yaml function on the event data a VRL program passes it. Drop when vrl moves to a maintained YAML parser." },

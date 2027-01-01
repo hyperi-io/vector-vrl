@@ -1,9 +1,8 @@
-"""Check and update the Vector version this repo builds and tests against.
+"""Check, update and install the Vector version this repo builds and tests against.
 
-One pin: the `timberio/vector` Docker image the test suite's vector_runner
-fixture pulls, as a tag plus the digest of that tag's multi-arch index
-(vector-vrl/tests/conftest.py's _VECTOR_TAG and _VECTOR_DIGEST). `vector-bindings`
-itself reads no local Vector checkout, so there is nothing else to pin here.
+One release, pinned in vector-vrl/tests/conftest.py: the `timberio/vector` image
+tag and its multi-arch index digest, the sha256 of the source archive the build
+orchestrator compiles, and the sha256 of each release binary CI installs.
 
 vectordotdev/vector tags two independent things under one repo: product
 releases (v0.58.0, no hyphen) and its own vdev build-tool releases
@@ -18,10 +17,13 @@ against yet.
 
 import argparse
 import hashlib
+import io
 import json
+import platform
 import re
 import subprocess
 import sys
+import tarfile
 import urllib.error
 import urllib.request
 from datetime import UTC, datetime
@@ -34,6 +36,15 @@ CONFTEST_PATH = REPO_ROOT / "vector-vrl" / "tests" / "conftest.py"
 VECTOR_TAG_RE = re.compile(r"^v\d+\.\d+\.\d+$")
 COOLDOWN_DAYS = 7
 DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+VECTOR_SOURCE_URL = (
+    "https://github.com/vectordotdev/vector/archive/refs/tags/{version}.tar.gz"
+)
+RELEASE_URL = (
+    "https://github.com/vectordotdev/vector/releases/download/v{version}/{name}"
+)
+# The targets CI installs a release binary for.
+BINARY_TARGETS = ("x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu")
 DOCKER_AUTH_URL = (
     "https://auth.docker.io/token?service=registry.docker.io"
     "&scope=repository:timberio/vector:pull"
@@ -134,14 +145,29 @@ def _version_tuple(tag: str) -> tuple[int, ...]:
 
 
 def current_docker_tag() -> str | None:
-    """The `_VECTOR_TAG` value conftest.py's vector_runner fixture currently pins."""
-    match = re.search(r'_VECTOR_TAG = "([^"]+)"', CONFTEST_PATH.read_text())
-    return match.group(1) if match else None
+    """The `_VECTOR_TAG` value conftest.py's vector_runner fixture pins."""
+    return _pinned_value("_VECTOR_TAG")
 
 
 def current_docker_digest() -> str | None:
-    """The `_VECTOR_DIGEST` value conftest.py currently pins."""
-    match = re.search(r'_VECTOR_DIGEST = \(?\s*"([^"]+)"', CONFTEST_PATH.read_text())
+    """The `_VECTOR_DIGEST` value conftest.py pins."""
+    return _pinned_value("_VECTOR_DIGEST")
+
+
+def current_source_sha256() -> str | None:
+    """The `_VECTOR_SOURCE_SHA256` value conftest.py pins."""
+    return _pinned_value("_VECTOR_SOURCE_SHA256")
+
+
+def pinned_release() -> str | None:
+    """The Vector release tag conftest.py pins, such as `v0.64.0`."""
+    tag = current_docker_tag()
+    return f"v{tag.removesuffix('-debian')}" if tag else None
+
+
+def _pinned_value(name: str, assigns: str = " =") -> str | None:
+    source = CONFTEST_PATH.read_text(encoding="utf-8")
+    match = re.search(rf'{name}{assigns} \(?\s*"([^"]+)"', source)
     return match.group(1) if match else None
 
 
@@ -185,6 +211,74 @@ def pin_image(src: str, tag: str, digest: str) -> str:
     return src
 
 
+def pin_checksums(src: str, source: str, binaries: dict[str, str]) -> str:
+    """`src` with the source archive's and each release binary's sha256 rewritten.
+
+    Raises ValueError for a sum that isn't 64 hex characters, and for a source
+    missing one of the assignments.
+    """
+    wanted = [(r"_VECTOR_SOURCE_SHA256 = \(?\s*", source)]
+    wanted += [
+        (rf'"{re.escape(target)}": \(?\s*', digest)
+        for target, digest in binaries.items()
+    ]
+    for assignment, value in wanted:
+        if not SHA256_RE.match(value):
+            raise ValueError(f"not a sha256: {value!r}")
+        src, count = re.subn(rf'({assignment})"[^"]*"', rf'\g<1>"{value}"', src)
+        if count != 1:
+            raise ValueError(f"expected one match for {assignment}, found {count}")
+    return src
+
+
+def _download(url: str) -> bytes:
+    # Fixed https:// prefixes, the version matched VECTOR_TAG_RE upstream of this call.
+    # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
+    with urllib.request.urlopen(url, timeout=120) as resp:  # noqa: S310
+        return resp.read()
+
+
+def release_checksums(version: str) -> tuple[str, dict[str, str]]:
+    """The source archive's sha256, and each CI binary's from the release's SHA256SUMS."""
+    listing = _download(
+        RELEASE_URL.format(version=version, name=f"vector-{version}-SHA256SUMS")
+    ).decode("utf-8")
+    published = {
+        name: digest
+        for digest, name in (line.split() for line in listing.splitlines() if line)
+    }
+    binaries = {
+        target: published[f"vector-{version}-{target}.tar.gz"]
+        for target in BINARY_TARGETS
+    }
+    source = _download(VECTOR_SOURCE_URL.format(version=f"v{version}"))
+    return hashlib.sha256(source).hexdigest(), binaries
+
+
+def install(dest: Path) -> Path:
+    """Unpack the pinned release binary for this host under `dest`.
+
+    Args:
+        dest: The directory the release archive unpacks into.
+
+    Returns:
+        The directory holding the `vector` binary.
+
+    Raises:
+        RuntimeError: The download doesn't match the pinned sha256.
+    """
+    version = (pinned_release() or "").removeprefix("v")
+    target = f"{platform.machine()}-unknown-linux-gnu"
+    pinned = _pinned_value(f'"{target}"', ":")
+    name = f"vector-{version}-{target}.tar.gz"
+    archive = _download(RELEASE_URL.format(version=version, name=name))
+    if hashlib.sha256(archive).hexdigest() != pinned:
+        raise RuntimeError(f"{name} doesn't match the sha256 conftest.py pins")
+    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
+        tar.extractall(dest, filter="data")
+    return dest.resolve() / f"vector-{target}" / "bin"
+
+
 def check() -> None:
     """Warn (never fail) if the Docker pin is behind the cooldown-cleared latest."""
     latest = latest_vector_version()
@@ -195,7 +289,7 @@ def check() -> None:
         return
 
     docker_tag = current_docker_tag()
-    docker_version = f"v{docker_tag.removesuffix('-debian')}" if docker_tag else None
+    docker_version = pinned_release()
 
     if docker_version is not None and _version_tuple(docker_version) < _version_tuple(
         latest
@@ -221,11 +315,12 @@ def update() -> None:
         return
 
     docker_tag = current_docker_tag()
-    docker_version = f"v{docker_tag.removesuffix('-debian')}" if docker_tag else None
+    docker_version = pinned_release()
     current = docker_version is not None and _version_tuple(
         docker_version
     ) >= _version_tuple(latest)
-    if current and current_docker_digest() is not None:
+    pinned = current_docker_digest() is not None and current_source_sha256() is not None
+    if current and pinned:
         log_message(
             f"already at {docker_tag}, >= cooldown-cleared {latest} - nothing to do"
         )
@@ -236,26 +331,33 @@ def update() -> None:
     else:
         new_tag = f"{latest.removeprefix('v')}-debian"
     digest = docker_index_digest(new_tag)
+    source, binaries = release_checksums(new_tag.removesuffix("-debian"))
 
-    conftest_src = CONFTEST_PATH.read_text()
-    new_src = pin_image(conftest_src, new_tag, digest)
+    conftest_src = CONFTEST_PATH.read_text(encoding="utf-8")
+    new_src = pin_checksums(pin_image(conftest_src, new_tag, digest), source, binaries)
     if new_src == conftest_src:
         log_message(f"conftest.py already pins {new_tag}@{digest}")
     else:
-        CONFTEST_PATH.write_text(new_src)
+        CONFTEST_PATH.write_text(new_src, encoding="utf-8", newline="\n")
         log_message(f"conftest.py -> {new_tag}@{digest}")
 
 
 def main() -> int:
-    """CLI entry point - `check` or `update`."""
+    """CLI entry point - `check`, `update` or `install DIR`."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["check", "update"])
+    parser.add_argument("action", choices=["check", "update", "install"])
+    parser.add_argument("dest", nargs="?", type=Path, help="where `install` unpacks")
     args = parser.parse_args()
 
     if args.action == "check":
         check()
-    else:
+    elif args.action == "update":
         update()
+    elif args.dest is None:
+        parser.error("install needs a directory")
+    else:
+        # The one line of output, for a workflow to put on its PATH.
+        print(install(args.dest))
     return 0
 
 

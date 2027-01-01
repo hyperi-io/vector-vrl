@@ -2,12 +2,12 @@
 
 The Rust crate. Compiles and runs VRL with the `vrl` compiler and hands the result to Python through PyO3. It doesn't publish standalone: the artefact that ships is `../vector-vrl`, which wraps this crate through maturin.
 
-`src/lib.rs` is the hand-written API: `execute_vrl`, `execute_vrl_with_secrets`, `validate_vrl`, `get_vrl_performance`, the enrichment-table registry functions, `Vector` and `VrlResult`. `src/enrichment.rs` and `src/secrets.rs` add the VRL functions the standalone `vrl` crate doesn't ship: the two enrichment-table lookups, and `get_secret`/`set_secret`/`remove_secret` over the event's secret store. `src/nesting.rs` is the bracket-depth guard that runs before the parser.
+`src/lib.rs` is the hand-written API: `execute_vrl`, `execute_vrl_with_secrets`, `validate_vrl`, `get_vrl_performance`, the enrichment-table registry functions, `Vector`, `EventResult` and `VrlResult`. `src/enrichment.rs` and `src/secrets.rs` add the VRL functions the standalone `vrl` crate doesn't ship: the two enrichment-table lookups, and `get_secret`/`set_secret`/`remove_secret` over the event's secret store. `src/nesting.rs` is the bracket-depth guard that runs before the parser.
 
 ```bash
 cargo build --release
 cargo test                  # the test modules in src/
-maturin develop --release   # rebuild the .so the Python package imports
+(cd ../vector-vrl && maturin develop --release)   # rebuild the .so the Python package imports
 ```
 
 `cargo test` does NOT rebuild the Python extension. If you changed `lib.rs` and Python shows the old behaviour, you skipped `maturin develop`: the `.so` lives in `../vector-vrl/src/vector_vrl/_bindings/` and goes stale silently.

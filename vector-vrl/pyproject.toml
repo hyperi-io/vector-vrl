@@ -34,11 +34,14 @@ dependencies = []
 # Reading a Vector config from YAML. TOML and JSON need no extra (stdlib).
 yaml = ["pyyaml>=6.0"]
 
+[tool.uv]
+# Supply-chain cooldown. A CVE fix bypasses it with a per-package exclude-newer-package entry.
+exclude-newer = "7 days"
+
 # A dependency-group, not an extra, so test tooling stays out of the wheel's metadata.
 [dependency-groups]
 dev = [
     "pytest>=9.1.1",
-    "pytest-asyncio>=1.4.0",
     "pytest-cov>=7.1.0",
     "ruff>=0.17.0",
     "pyyaml>=6.0.3",
@@ -73,10 +76,6 @@ convention = "google"
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["D"]
 
-[tool.ty.src]
-# Reference scripts, never collected, that probe for a `vector` module this package never shipped.
-exclude = ["tests/manual"]
-
 [tool.vulture]
 # Below 80 vulture reports the public dataclass fields and properties callers read.
 min_confidence = 80
@@ -91,9 +90,8 @@ markers = [
 testpaths = ["tests"]
 
 [tool.coverage.run]
-# Reached only by the binary-gated integration tests, or (version_detection) imported by nothing.
+# Reached only by the integration tests that need a Vector binary.
 omit = [
     "src/vector_vrl/thg_performance.py",
     "src/vector_vrl/vector_test_utils.py",
-    "src/vector_vrl/version_detection.py",
 ]

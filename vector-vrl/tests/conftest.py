@@ -9,22 +9,32 @@ pass. Hard-fails instead of skipping when $CI is set and docker is
 unavailable too - a gate that could not run has not passed.
 """
 
-from __future__ import annotations
-
 import os
 import shutil
 import subprocess
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
+# The Vector release this repo tests against and builds. build/vector_pin.py update
+# rewrites all four values.
 # renovate: datasource=docker depName=timberio/vector
 _VECTOR_TAG = "0.64.0-debian"
-# The multi-arch index digest of _VECTOR_TAG. build/vector_pin.py update rewrites both.
+# The multi-arch index digest of _VECTOR_TAG.
 _VECTOR_DIGEST = (
     "sha256:7082f74b3b403057f75fdde4233a61e91c665b3c94106cd1792b86c2a5042a63"
 )
+# The source archive the build orchestrator downloads.
+_VECTOR_SOURCE_SHA256 = (
+    "6475081cdcb14920902393e63fdb5040a2adf7174f1766ae06cd03f06042104c"
+)
+# The release binaries CI installs.
+_VECTOR_BINARY_SHA256 = {
+    "x86_64-unknown-linux-gnu": "d84f6c3bf3faa3e07ab9af4149ebf68428ec062d197851078070a87d3895615b",
+    "aarch64-unknown-linux-gnu": "608693a8282198e7949cda0b3ac4ed0a81442dfc38e0271e71f384f10351d2e2",
+}
 _DEFAULT_IMAGE = f"timberio/vector:{_VECTOR_TAG}@{_VECTOR_DIGEST}"
 
 _SUITE_LABEL = "io.hyperi.test.suite=vector_vrl"
@@ -70,51 +80,49 @@ def _run_local(binary: Path, args: list[str], cwd: Path) -> subprocess.Completed
     )
 
 
-def _run_containerized(
-    args: list[str], cwd: Path, request: pytest.FixtureRequest
-) -> subprocess.CompletedProcess:
+def _run_containerized(args: list[str], cwd: Path) -> subprocess.CompletedProcess:
     """One-shot `docker run` of the official Vector image against `cwd`.
 
-    `cwd` is mounted at /work and becomes the container's working directory,
-    matching how tests already write configs/input under a temp dir and pass
-    relative paths to vector. The image's ENTRYPOINT is already the `vector`
-    binary, so `args` follows the image directly - prefixing another literal
-    "vector" makes it try to run "vector" as a subcommand of itself and fail
-    with "unrecognized subcommand 'vector'".
+    `cwd` is mounted at its own path, so the absolute paths a test passes resolve
+    inside the container. The image's ENTRYPOINT is the `vector` binary, so
+    `args` follows the image directly.
     """
     image = os.environ.get("VECTOR_VRL_TEST_VECTOR_IMAGE", _DEFAULT_IMAGE)
-    name = "".join(c.lower() if c.isalnum() else "-" for c in request.node.name)
+    name = f"vector_vrl-test-{uuid.uuid4().hex}"
     cmd = [
         "docker",
         "run",
         "--rm",
         "--name",
-        f"vector_vrl-test-{name}",
+        name,
         "--label",
         _SUITE_LABEL,
         "--label",
         f"io.hyperi.test.owner-pid={os.getpid()}",
         "-v",
-        f"{cwd}:/work",
+        f"{cwd}:{cwd}",
         "-w",
-        "/work",
+        str(cwd),
         image,
         *args,
     ]
-    return subprocess.run(
-        cmd,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=90,
-    )
+    try:
+        return subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=90,
+        )
+    except subprocess.TimeoutExpired:
+        # Killing the client leaves the container running.
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=30)
+        raise
 
 
 @pytest.fixture(scope="session")
-def vector_runner(
-    request: pytest.FixtureRequest,
-) -> Callable[[list[str], Path], subprocess.CompletedProcess]:
+def vector_runner() -> Callable[[list[str], Path], subprocess.CompletedProcess]:
     """Returns `run(args, cwd)` - executes `vector <args>` with `cwd` as the
     working directory, using a local binary if available, else a throwaway
     container of the official image, else skips (or fails under CI)."""
@@ -123,7 +131,7 @@ def vector_runner(
         return lambda args, cwd: _run_local(local, args, cwd)
 
     if _docker_available():
-        return lambda args, cwd: _run_containerized(args, cwd, request)
+        return _run_containerized
 
     if _in_ci():
         pytest.fail(

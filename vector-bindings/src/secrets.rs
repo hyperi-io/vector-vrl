@@ -14,7 +14,7 @@
 //! no way to enumerate what it holds, and the Python API has to hand back every
 //! secret a program set.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use vrl::compiler::prelude::*;
 use vrl::compiler::{SecretTarget, Target};
@@ -28,6 +28,8 @@ pub(crate) struct EventTarget {
     pub(crate) value: Value,
     pub(crate) metadata: Value,
     pub(crate) secrets: BTreeMap<String, String>,
+    /// Every value the program stored, kept after a remove or replace so errors can mask it.
+    pub(crate) stored: BTreeSet<String>,
 }
 
 impl EventTarget {
@@ -37,6 +39,7 @@ impl EventTarget {
             value,
             metadata: Value::Object(ObjectMap::new()),
             secrets,
+            stored: BTreeSet::new(),
         }
     }
 }
@@ -110,6 +113,7 @@ impl SecretTarget for EventTarget {
     }
 
     fn insert_secret(&mut self, key: &str, value: &str) {
+        self.stored.insert(value.to_string());
         self.secrets.insert(key.to_string(), value.to_string());
     }
 
@@ -363,7 +367,7 @@ impl FunctionExpression for RemoveSecretFn {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{compile_vrl_program, execute_vrl_on_event, only, vrl_value_to_json};
+    use crate::{compile_vrl_program, execute_vrl_on_event, only};
 
     /// Run `vrl` over a seed event with `secrets` preloaded, returning the
     /// event and the secrets the program left behind.
@@ -377,7 +381,8 @@ mod tests {
             .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
             .collect();
         let outcome = execute_vrl_on_event(&program, r#"{"message":"seed"}"#, &initial);
-        Ok((vrl_value_to_json(only(outcome.result?)), outcome.secrets))
+        let event = serde_json::to_value(only(outcome.result?)).map_err(|e| e.to_string())?;
+        Ok((event, outcome.secrets))
     }
 
     #[test]
@@ -485,6 +490,7 @@ mod tests {
             rendered.contains("token"),
             "keys are not secret: {rendered}"
         );
+        assert!(rendered.contains(crate::REDACTED_SECRET), "{rendered}");
         assert!(
             !rendered.contains("s3cr3t"),
             "secret value leaked into Debug: {rendered}"

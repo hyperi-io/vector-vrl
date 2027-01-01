@@ -72,9 +72,13 @@ What one input came out as. `execute_vrl`, `execute_vrl_with_secrets` and `Vecto
 
 The status sits beside the events, never among their fields, so an event with an `error` or `ok` field of its own comes back whole. The attributes are read-only, two results are equal when all five match, and a result can be pickled. `repr()` hides the values in `secrets`. A value the program copied into an event still shows there, and a pickle holds every value in the clear.
 
+`events` is a fresh list on each read, so appending to it leaves the result as it was. `EventResult(ok, events, error=None, original=None, secrets=None)` builds one, and raises `ValueError` for an `ok` result with an error, or a failed one with no error or with events.
+
 ### The events
 
 Each event is a dict of the event's top-level fields after the program ran. The program's return value is discarded.
+
+A time written without a zone is read in the host's local zone, so `parse_nginx_log` and the other parsers give a different timestamp on a host that isn't on UTC. Set `TZ=UTC` in the process to read such times as UTC.
 
 Scalars arrive as native Python types. Nested objects and arrays arrive as
 JSON STRINGS, not as dicts and lists:
@@ -85,7 +89,7 @@ JSON STRINGS, not as dicts and lists:
 [{'arr': '[1,2]', 'b': True, 'f': 1.5, 'n': 3, 'nul': None, 'obj': '{"a":1}', 'x': 1}]
 ```
 
-`json.loads` them yourself if you need the structure. Timestamps and regexes come back as strings as well.
+`json.loads` them yourself if you need the structure. A timestamp comes back as Vector writes it, an RFC 3339 string in UTC such as `2025-01-01T00:00:00Z`, with three, six or nine decimals where it has a fraction. A regex comes back as its pattern.
 
 ### Array roots
 
@@ -113,11 +117,12 @@ These also fail the input, with `error` naming the cause:
 
 - A float that is infinite (`parse_float!("1e999")`), because it has no JSON form. The error names the field (``field `.x` is an infinite float``).
 - An event that nests arrays and objects more than 128 levels deep, the event
-  itself being level 1, as `. = unflatten(.)` makes of a key with 200 dots.
-  The error names the first field past the limit (``field `.a.a...` nests
-  past the 128-level limit for an event``). Converting it would recurse once
+  itself being level 1, as `. = [{"w": unflatten(.)}]` makes of a key with 127
+  dots. The error names the first field past the limit (``field `[0].w.a...`
+  nests past the 128-level limit for an event``). Converting it would recurse once
   per level on the calling thread and could overflow that thread's stack.
 - A program that sets the whole event to something other than an object or an array (`. = "text"`, `. = 3`). The error names the type it was set to.
+- A stdlib function that panics on an event's value. `error` starts `VRL panicked`, and the program can't handle it with `??` or an error binding.
 - An input integer above `9223372036854775807` (`i64::MAX`) does not fit VRL's
   integer. The error names the field instead of rounding it to a float. An
   integer past `18446744073709551615` is parsed as a float before VRL sees it,
@@ -137,7 +142,7 @@ on every build:
 | `set_secret(key, secret)` | Stores it, replacing any value under that key. Returns `null` |
 | `remove_secret(key)` | Drops it. Removing a key that is not set is not an error |
 
-These match the semantics of Vector 0.58.0's functions. Secrets are a separate channel, and reach the event dict only where the program copies one into a field. A runtime error that quotes a secret's value, as `to_int!(get_secret("k"))` does, has `[CREDENTIAL_FIELD_REDACTED]` in its place.
+These match the semantics of Vector 0.58.0's functions. Secrets are a separate channel, and reach the event dict only where the program copies one into a field. A runtime error that quotes a secret's value, as `to_int!(get_secret("k"))` does, has `[CREDENTIAL_FIELD_REDACTED]` in its place, whether or not the program has since removed or replaced it. Masking covers each secret whole, and each line of a multi-line one that has 4 bytes or more. An error that quotes any other part of a secret isn't recognised, and nor is a value the program changed first, by changing its case or slicing it.
 
 ```python
 >>> execute_vrl('.k = get_secret("api_key")', ['{"x":1}'], {"api_key": "abc123"})[0].events
@@ -235,7 +240,7 @@ measurement, so two runs above 1000 eps score identically.
 Both inputs are caller-controlled, which is why the cap exists. Events run one
 at a time, so memory stays at one event however many iterations are asked for,
 and the timing covers compiling and running the VRL but not building the
-Python result dicts.
+Python results.
 
 This measures the in-process runtime and nothing else. It does not compare
 against the `vector` binary.
@@ -313,7 +318,7 @@ and `None` for a `geoip` table.
 ## Vector
 
 ```python
-Vector(config: dict)
+Vector(config_dict: dict)
     .initialize() -> bool
     .process_logs(logs: list[str], vrl_code: str) -> list[EventResult]
     .get_stats() -> dict
@@ -328,12 +333,12 @@ pipeline.initialize()
 results = pipeline.process_logs(['{"level":"info"}'], '.level = upcase!(.level)')
 ```
 
-`config` is round-tripped through Python's `json` module, so anything
+`config_dict` is round-tripped through Python's `json` module, so anything
 `json.dumps` handles is accepted - nested dicts, lists, `True`, `None`,
 floats, apostrophes. A value `json` cannot serialise raises `TypeError` or
 `ValueError` at construction.
 
-`config` is then STORED AND NEVER USED. It does not affect `initialize` or `process_logs`. There is no sources/transforms/sinks execution - you can hand it a full Vector pipeline config and the one thing that runs is the `vrl_code` argument you pass to `process_logs`. That argument is required and is not derived from the config.
+`config_dict` is then STORED AND NEVER USED. It does not affect `initialize` or `process_logs`. There is no sources/transforms/sinks execution - you can hand it a full Vector pipeline config and the one thing that runs is the `vrl_code` argument you pass to `process_logs`. That argument is required and is not derived from the config.
 
 `initialize()` sets a flag and returns `True`. Calling `process_logs` first
 raises `RuntimeError("Vector not initialized")`.
@@ -348,7 +353,7 @@ The same as `execute_vrl`: one [`EventResult`](#eventresult) per log, in order. 
 {'inputs': 3, 'events_processed': 2, 'events_emitted': 5, 'bytes_processed': 51, 'errors': 1, 'uptime_seconds': 0.31}
 ```
 
-Accumulated counts since the most recent `initialize()`: calling `initialize()` again restarts the uptime clock and zeroes the counters, so the numbers always describe one run.
+Accumulated counts since the most recent `initialize()`: calling `initialize()` again restarts the uptime clock and zeroes the counters, so the numbers always describe one run. A batch still running when `initialize()` is called counts toward neither.
 
 | Key | Counts |
 |---|---|
@@ -361,7 +366,7 @@ Accumulated counts since the most recent `initialize()`: calling `initialize()` 
 
 Every input lands in exactly one of `events_processed` or `errors`, so the two sum to `inputs`. VRL that fails to COMPILE raises before any input is touched and moves no counter.
 
-`config` is still stored and never used - see the constraints above.
+`config_dict` is still stored and never used - see the constraints above.
 
 ## validate_config
 
@@ -456,7 +461,48 @@ VRL source may not nest brackets more than 64 levels deep (`MAX_VRL_NESTING_DEPT
 
 Chains that nest no bracket (`a + b + c ...`, long `else if` ladders, `!!!x`) recurse just as deep, so compiling and running VRL happens on a thread with a 256 MiB stack, whatever stack the calling thread has. If the process cannot reserve that much address space the work runs on the calling thread instead. A far longer chain still overflows it.
 
-Neither guard bounds memory. `decode_gzip`, `decode_zlib`, `decode_zstd`, `decode_lz4` and `decode_snappy` are compiled in and expand their input with no limit, so a small event can decompress to gigabytes under a program you trust. Run hostile VRL, or VRL over hostile events, in a child process under a memory and a time limit.
+Neither guard bounds memory. Nor is the parse of the event itself bounded: it can take about 120 times the event's size, so 16 MiB of JSON can need 2 GB. `decode_gzip`, `decode_zlib`, `decode_zstd`, `decode_lz4` and `decode_snappy` are compiled in and expand their input with no limit, so a small event can decompress to gigabytes under a program you trust.
+
+`chunks`, `decode_mime_q`, `encode_key_value`, `encode_logfmt`, `flatten`, `format_number`, `join`, `parse_aws_cloudwatch_log_subscription_message`, `parse_cbor`, `parse_cef`, `parse_csv`, `parse_ddtags`, `parse_groks`, `parse_influxdb`, `parse_json`, `parse_key_value`, `parse_logfmt`, `parse_query_string`, `parse_regex_all`, `parse_ruby_hash`, `parse_syslog`, `parse_tokens`, `parse_url`, `parse_xml`, `parse_yaml`, `replace`, `set`, `sieve`, `split`, `split_path`, `tag_types_externally`, `to_entries`, `unflatten` and `unnest` are bounded, and a call past a bound returns an error. Run hostile VRL, or VRL over hostile events, in a child process under a memory and a time limit.
+
+A parser checks its input against these limits before it parses (`vector-bindings/src/bounded/`).
+
+<details><summary>The limit on each call's input</summary>
+
+| Function | Limit |
+|---|---|
+| `parse_json` | A JSON count of 750,000, at any length |
+| `chunks` | 1 MiB |
+| `decode_mime_q` | 1 MiB |
+| `parse_aws_cloudwatch_log_subscription_message` | 1 MiB. Split a larger batch first |
+| `parse_cef` | 1 MiB |
+| `parse_csv` | 1 MiB |
+| `parse_ddtags` | 1 MiB |
+| `parse_groks` | 1 MiB |
+| `parse_influxdb` | 1 MiB |
+| `parse_query_string` | 1 MiB |
+| `parse_syslog` | 1 MiB |
+| `parse_tokens` | 1 MiB |
+| `parse_url` | 1 MiB |
+| `parse_xml` | 1 MiB |
+| `split` | 1 MiB |
+| `split_path` | 1 MiB |
+| `parse_cbor` | 256 KiB |
+| `parse_groks` with a `rubyhash` filter | 256 KiB |
+| `parse_ruby_hash` | 256 KiB |
+| `parse_yaml` | 256 KiB |
+| `parse_groks` with a `keyvalue` filter | 128 KiB |
+| `parse_key_value` | 128 KiB |
+| `parse_logfmt` | 128 KiB |
+| `parse_regex_all` | 64 KiB |
+| `to_entries` | 93,750 entries |
+| `tag_types_externally` | 93,750 values |
+| Objects `unflatten` makes from keys | 93,750 a call |
+| Objects a `parse_groks` filter makes from keys | 93,750 a call |
+
+</details>
+
+The JSON count adds 8 for each object, 2 for each array and 1 for each `,` and `:` outside strings, and `parse_json` with `max_depth` counts its document twice. `encode_key_value`, `encode_logfmt`, `flatten`, `format_number`, `join`, `replace`, `sieve` and `unnest` check what they are about to build against 32 MiB, which is an estimate of the result's size. `replace` skips the check for a constant replacement of 31 bytes or fewer. `set` and `unflatten` nest at most 128 levels. Within a `parse_groks` line, the `json` filter also keeps to the JSON count. A hash literal, read by `parse_ruby_hash` or grok's `rubyhash` filter, must be shorter the deeper it nests past 64 levels.
 
 The bracket limit is tested in `vector-bindings/src/nesting.rs` and `vector-vrl/tests/unit/test_vector_class.py`, the VRL stack in `vector-bindings/src/lib.rs`.
 
@@ -466,9 +512,11 @@ The bracket limit is tested in `vector-bindings/src/nesting.rs` and `vector-vrl/
 
 These are a different thing to everything above, and none of them uses the compiled bindings.
 
+The assessor times a whole `vector` process, Vector's own start-up included, so its `events_per_second` and score say little about the VRL. `get_vrl_performance` times compiling and running the VRL alone.
+
 `THGPerformanceAssessor`, `quick_thg_assessment`, `assess_vrl_performance`, `execute_vector_pipeline` and `VectorTestRunner` shell out to a `vector` BINARY - the first `vector` on PATH, else `/usr/bin/vector`, or the path you pass - and `VectorTestRunner` raises `RuntimeError` at construction if no binary exists there. Neither VRL guard applies to them: the binary has Vector's whole function set, `http_request` and `get_env_var` included. Give them only VRL you trust. `THGMetrics` and `THGResult` hold the assessor's results.
 
-`ProductionPatterns`, `production_patterns` and the `get_*` pattern helpers load Vector configs from YAML files in the package. They need PyYAML (`pip install vector-vrl[yaml]`) and no binary. `ProductionPatterns.benchmark_all_patterns` needs both, and a pattern it cannot run gets an `error` in its entry.
+`ProductionPatterns`, `production_patterns` and the `get_*` pattern helpers load Vector configs from YAML files in the package. They need PyYAML (`pip install vector-vrl[yaml]`) and no binary. `ProductionPatterns.benchmark_all_patterns` needs both. A pattern it can't load or assess gets an `error` in its entry, and one whose Vector run fails scores grade `F` with the cause in `recommendations`.
 
 `VectorTestRunner` feeds the logs to Vector on stdin and returns when Vector
 exits, so a run takes as long as the work. Its `timeout` (60 s by default)

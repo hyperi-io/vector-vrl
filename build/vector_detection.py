@@ -1,7 +1,6 @@
 """Vector build detection and version management."""
 
 import re
-import subprocess
 import time
 from pathlib import Path
 
@@ -9,48 +8,12 @@ from common import log_message
 
 
 class VectorDetector:
-    """Handles Vector version discovery and build detection."""
+    """Detects an existing Vector build."""
 
     def __init__(self, project_root: Path, vector_dir: Path):
         """Set up the project root and Vector source directory."""
         self.project_root = project_root
         self.vector_dir = vector_dir
-
-    def get_vector_versions(self) -> list[str]:
-        """Get Vector versions with git fallback."""
-        try:
-            result = subprocess.run(
-                [
-                    "git",
-                    "ls-remote",
-                    "--tags",
-                    "--refs",
-                    "--sort=-version:refname",
-                    "https://github.com/vectordotdev/vector.git",
-                ],
-                capture_output=True,
-                text=True,
-                timeout=30,
-            )
-
-            versions = []
-            if result.returncode == 0:
-                for line in result.stdout.strip().split("\n"):
-                    if "refs/tags/" in line:
-                        tag = line.split("refs/tags/")[-1]
-                        if (
-                            tag.startswith("v")
-                            and not any(m in tag for m in ["-", "rc", "beta"])
-                            and tag.count(".") >= 1
-                        ):
-                            versions.append(tag)
-                            if len(versions) >= 5:
-                                break
-
-            return versions or ["v0.48.0", "v0.47.0", "v0.46.1"]
-
-        except Exception:
-            return ["v0.48.0", "v0.47.0", "v0.46.1"]
 
     def detect_vector_build_info(self) -> dict | None:
         """Auto-detect if Vector is already successfully built and get version info."""

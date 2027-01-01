@@ -9,8 +9,6 @@ edge case together, since a pipeline that only agrees on well-formed
 input is not proven end to end.
 """
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 
@@ -70,7 +68,8 @@ def test_native_classification_matches_documented_shape():
     results = vector_bindings.execute_vrl(PIPELINE_VRL, events)
 
     assert [result.ok for result in results] == [True] * len(CASES)
-    results = [event for result in results for event in result.events]
+    assert [len(result.events) for result in results] == [1] * len(CASES)
+    results = [result.events[0] for result in results]
     assert results[0] == {
         "message": CASES[0][1],
         "user_id": 1,

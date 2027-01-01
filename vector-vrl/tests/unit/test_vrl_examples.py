@@ -11,6 +11,7 @@ proves each function EXISTS, this one proves it BEHAVES.
 """
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -22,13 +23,6 @@ require_bindings()
 
 DATA = Path(__file__).parent.parent / "data"
 EXAMPLES = json.loads((DATA / "vrl_examples.json").read_text(encoding="utf-8"))
-
-# Value-comparable matches on the sandboxed build at the time of writing.
-# Asserted as a floor so the value checking cannot silently decay into a
-# compile-only smoke test, which is the failure mode this corpus exists to
-# prevent.
-VALUE_MATCH_FLOOR = 481
-
 
 # Examples upstream did not flag `skip` but which read a file that only exists
 # in vrl's own repo. Vector 0.58.0 rejects this one identically - same E403,
@@ -77,16 +71,21 @@ def _seed(example: dict) -> str:
     return example["input"] or '{"__seed": 1}'
 
 
+def _wrapped(source: str) -> str:
+    """`source` as one block, so its last expression is what gets assigned."""
+    return f".__result = if true {{\n{source}\n}}"
+
+
 def _run(example: dict) -> tuple[str, object]:
     """Run one example. Returns (outcome, value).
 
-    Wrapping the source in an assignment is what makes its return value
-    readable, since execute_vrl hands back the mutated event rather than the
-    program's own result. Multi-statement examples cannot be wrapped, so they
-    run bare and are checked for execution only.
+    Wrapping the source in a block and assigning it is what makes its return
+    value readable, since execute_vrl hands back the mutated event rather than
+    the program's own result. A source that won't wrap runs bare and is checked
+    for execution only.
     """
     source = example["source"]
-    wrapped = f".__result = {source}"
+    wrapped = _wrapped(source)
 
     if validate_vrl(wrapped).success:
         (result,) = execute_vrl(wrapped, [_seed(example)])
@@ -103,13 +102,49 @@ def _run(example: dict) -> tuple[str, object]:
     return "ran", result.events
 
 
+# Their input has no year, so the parser fills in the one on the clock.
+YEAR_FROM_CLOCK = ("parse_klog", "parse_linux_authorization")
+YEAR = re.compile(r"\d{4}(?=-\d\d-\d\dT)")
+LITERAL = re.compile(r"[rst]'(.*)'", re.DOTALL)
+
+
+def _without_year(value: object) -> object:
+    """`value` with the year of every time masked."""
+    if isinstance(value, str):
+        return YEAR.sub("YYYY", value)
+    if isinstance(value, list):
+        return [_without_year(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _without_year(item) for key, item in value.items()}
+    return value
+
+
+@pytest.fixture(autouse=True)
+def _utc(monkeypatch):
+    """Upstream reads a time written without a zone as UTC. VRL here uses the host's."""
+    monkeypatch.setenv("TZ", "UTC")
+
+
+def _matches(value: object, example: dict) -> bool:
+    """Whether `value` is the example's `ok`: text, JSON or a `s'...'` literal."""
+    ok = example["ok"]
+    if literal := LITERAL.fullmatch(ok):
+        ok = literal[1]
+    got = _normalise(value)
+    wants = [ok, _normalise(ok)]
+    if example["function"] in YEAR_FROM_CLOCK:
+        got = _without_year(got)
+        wants = [_without_year(want) for want in wants]
+    return str(value) == ok or any(want in (got, value) for want in wants)
+
+
 @pytest.mark.parametrize(
     "example",
     RUNNABLE,
     ids=[f"{e['function']}-{i}" for i, e in enumerate(RUNNABLE)],
 )
 def test_upstream_example(example: dict):
-    if example["function"] in SPLITS_THE_EVENT:
+    if example["function"] in SPLITS_THE_EVENT and example["err"] is None:
         (result,) = execute_vrl(example["source"], [_seed(example)])
         assert result.ok, result.error
         events = [
@@ -136,28 +171,18 @@ def test_upstream_example(example: dict):
 
     assert outcome != "compile_fail", f"upstream example does not compile: {value}"
     assert outcome != "error", f"upstream example errored at runtime: {value}"
+    if outcome == "value" and example["deterministic"]:
+        assert _matches(value, example), (
+            f"gave {value!r}, upstream says {example['ok']!r}"
+        )
 
 
-def test_value_assertions_have_not_decayed():
-    """Most examples are checked on VALUE, and that must not quietly stop."""
-    matched = 0
-    for example in RUNNABLE:
-        if example["function"] in GATED or example["err"] is not None:
-            continue
-        outcome, value = _run(example)
-        if outcome != "value":
-            continue
-        if (
-            _normalise(value) == _normalise(example["ok"])
-            or str(value) == example["ok"]
-        ):
-            matched += 1
+def test_most_examples_can_be_checked_on_value():
+    """A wrapper that stopped compiling would leave every value unchecked."""
+    checked = [e for e in RUNNABLE if e["function"] not in GATED and e["err"] is None]
+    wrapped = sum(validate_vrl(_wrapped(e["source"])).success for e in checked)
 
-    assert matched >= VALUE_MATCH_FLOOR, (
-        f"only {matched} examples matched their upstream expected value, "
-        f"down from {VALUE_MATCH_FLOOR} - behaviour has changed, or the "
-        "comparison has broken"
-    )
+    assert wrapped > len(checked) * 0.75, f"{wrapped} of {len(checked)}"
 
 
 def test_the_corpus_is_present_and_broad():

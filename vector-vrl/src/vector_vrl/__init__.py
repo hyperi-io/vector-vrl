@@ -6,6 +6,7 @@ sources/transforms/sinks pipeline here.
 """
 
 import time
+import warnings
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _pkg_version
 from typing import TYPE_CHECKING
@@ -17,6 +18,22 @@ from .config_check import (
     validate_config,
     validate_config_with_vector,
 )
+from .production_patterns import (
+    ProductionPatterns,
+    get_apache_combined,
+    get_docker_container,
+    get_json_application,
+    get_kubernetes_pods,
+    get_nginx_access,
+    production_patterns,
+)
+from .thg_performance import (
+    THGMetrics,
+    THGPerformanceAssessor,
+    THGResult,
+    quick_thg_assessment,
+)
+from .vector_test_utils import VectorTestRunner, remap_chain
 
 # Import from the bundled vector-bindings extension. Type checkers take the
 # names from the stub beside the compiled module and never see the runtime
@@ -58,59 +75,26 @@ else:
     # Only a wheel shipped without its compiled extension gets here. There is
     # no fallback to a top-level `vector_bindings`: nobody owns that PyPI name.
     except ImportError as e:  # pragma: no cover
-        print(f"Warning: vector bindings not available: {e}")
+        _import_error = e
+        _missing = (
+            f"vector_vrl._bindings.vector_bindings did not import ({e}). Reinstall "
+            "vector-vrl, or run `maturin develop --release` in vector-vrl/."
+        )
+        warnings.warn(_missing, RuntimeWarning, stacklevel=2)
         _bindings_available = False
         _bindings_source = "none"
 
-        # Stub implementations: any call raises, whatever arguments it was given.
-        class Vector:
-            """Placeholder Vector used when the native bindings are unavailable."""
+        class _Unavailable:
+            """Stands in for every name the extension exports. Calling it raises."""
 
             def __init__(self, *_args, **_kwargs):
-                """Raise ImportError because Vector bindings are not available."""
-                raise ImportError("Vector bindings not available")
+                """Raise ImportError naming the module that did not import."""
+                raise ImportError(_missing) from _import_error
 
-        class EventResult:
-            """Placeholder EventResult used when the native bindings are unavailable."""
-
-            def __init__(self, *_args, **_kwargs):
-                """Raise ImportError because VRL bindings are not available."""
-                raise ImportError("VRL bindings not available")
-
-        class VrlResult:
-            """Placeholder VrlResult used when the native bindings are unavailable."""
-
-            def __init__(self, *_args, **_kwargs):
-                """Raise ImportError because VRL bindings are not available."""
-                raise ImportError("VRL bindings not available")
-
-        def execute_vrl(*_args, **_kwargs):
-            """Raise ImportError because VRL bindings are not available."""
-            raise ImportError("VRL bindings not available")
-
-        def execute_vrl_with_secrets(*_args, **_kwargs):
-            """Raise ImportError because VRL bindings are not available."""
-            raise ImportError("VRL bindings not available")
-
-        def validate_vrl(*_args, **_kwargs):
-            """Raise ImportError because VRL bindings are not available."""
-            raise ImportError("VRL bindings not available")
-
-        def get_vrl_performance(*_args, **_kwargs):
-            """Raise ImportError because VRL bindings are not available."""
-            raise ImportError("VRL bindings not available")
-
-        def register_enrichment_table(*_args, **_kwargs):
-            """Raise ImportError because VRL bindings are not available."""
-            raise ImportError("VRL bindings not available")
-
-        def clear_enrichment_tables():
-            """Raise ImportError because VRL bindings are not available."""
-            raise ImportError("VRL bindings not available")
-
-        def list_enrichment_tables():
-            """Raise ImportError because VRL bindings are not available."""
-            raise ImportError("VRL bindings not available")
+        EventResult = Vector = VrlResult = _Unavailable
+        execute_vrl = execute_vrl_with_secrets = validate_vrl = _Unavailable
+        get_vrl_performance = register_enrichment_table = _Unavailable
+        clear_enrichment_tables = list_enrichment_tables = _Unavailable
 
 
 # Version information - read from the installed package's own metadata
@@ -131,37 +115,6 @@ def get_bindings_info():
         "version": __version__,
         "bundled": _bindings_source == "bundled",
     }
-
-
-# Import THG performance assessment and production patterns
-try:
-    from .production_patterns import (
-        ProductionPatterns,
-        get_apache_combined,
-        get_docker_container,
-        get_json_application,
-        get_kubernetes_pods,
-        get_nginx_access,
-        production_patterns,
-    )
-    from .thg_performance import (
-        THGMetrics,
-        THGPerformanceAssessor,
-        THGResult,
-        quick_thg_assessment,
-    )
-    from .vector_test_utils import VectorTestRunner, remap_chain
-
-    _performance_available = True
-except (
-    ImportError
-):  # pragma: no cover - only reachable if a subprocess-based module fails to import
-    _performance_available = False
-
-    # assess_vrl_performance and execute_vector_pipeline check the flag themselves.
-    def quick_thg_assessment(*_args, **_kwargs):
-        """Raise ImportError because THG performance assessment is not available."""
-        raise ImportError("THG performance assessment not available")
 
 
 # Re-export key components
@@ -218,9 +171,6 @@ def assess_vrl_performance(
     Returns:
         dict: Complete THG assessment results
     """
-    if not _performance_available:
-        raise ImportError("THG performance assessment not available")
-
     assessor = THGPerformanceAssessor()
     result = assessor.assess_pattern_performance(pattern_name, vrl_code, test_logs)
 
@@ -229,7 +179,6 @@ def assess_vrl_performance(
         "performance_grade": result.performance_grade,
         "events_per_second": result.metrics.events_per_second,
         "bytes_per_second": result.metrics.bytes_per_second,
-        "latency_p95_ms": result.metrics.latency_p95,
         "error_rate_percent": result.metrics.error_rate_percent,
         "recommendations": result.recommendations,
         "processing_time_seconds": result.metrics.processing_time_seconds,
@@ -256,9 +205,6 @@ def execute_vector_pipeline(
     Raises:
         ValueError: the transforms are not one chain of inline remaps.
     """
-    if not _performance_available:
-        raise ImportError("Vector pipeline execution not available")
-
     transforms = remap_chain(config)
     runner = VectorTestRunner()
 

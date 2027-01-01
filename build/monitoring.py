@@ -1,6 +1,9 @@
 """Intelligent build monitoring for vector-vrl."""
 
+import contextlib
+import os
 import re
+import signal
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -50,7 +53,20 @@ class BuildMonitor:
         return ErrorType.OUR_CODE_FAILURE, "Code issue"
 
     def monitor_intelligent_build(self, process, name: str, log_file: Path) -> bool:
-        """Intelligent build monitoring with pattern-based progress and error detection."""
+        """Whether the build succeeds, watching its log for progress and known errors.
+
+        `process` leads its own process group, and a build still running when the
+        watch ends has that whole group killed.
+        """
+        try:
+            return self._watch(process, name, log_file)
+        finally:
+            if process.poll() is None:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
+
+    def _watch(self, process, name: str, log_file: Path) -> bool:
         log_message(f"Monitoring {name} with intelligent detection...")
 
         last_activity = time.time()
@@ -78,7 +94,7 @@ class BuildMonitor:
                         last_activity = time.time()
 
                         # Read new content and analyze
-                        with open(log_file) as f:
+                        with open(log_file, encoding="utf-8", errors="replace") as f:
                             f.seek(last_size)
                             new_content = f.read()
                             last_size = current_size
@@ -134,7 +150,6 @@ class BuildMonitor:
                                         log_message(
                                             "  Fatal upstream error detected - terminating build"
                                         )
-                                        process.terminate()
                                         return False
 
                     # Intelligent stall detection
@@ -150,7 +165,6 @@ class BuildMonitor:
                             log_message(
                                 f"  {current_phase} phase exceeded {max_phase_duration}s - likely hung"
                             )
-                            process.terminate()
                             return False
 
                     # No meaningful progress timeout (generous for Vector builds)
@@ -158,7 +172,6 @@ class BuildMonitor:
                         log_message(
                             f"  No meaningful progress for {time_since_meaningful:.0f}s - likely hung"
                         )
-                        process.terminate()
                         return False
 
                     # Basic heartbeat fallback
@@ -166,7 +179,6 @@ class BuildMonitor:
                         log_message(
                             f"  Complete stall for {time_since_activity:.0f}s - terminating"
                         )
-                        process.terminate()
                         return False
 
             except Exception as e:

@@ -1,19 +1,9 @@
-"""In-memory native VRL execution vs real Vector subprocess execution.
+"""In-process execution against a real `vector test` run of the same VRL.
 
-`vector_bindings.execute_vrl` (the Rust/PyO3 native executor) should
-produce the same number of processed events as a real `vector test` run
-of the identical VRL against the identical input logs. Skips the
-in-memory half when the compiled `vector_bindings` module is not built
-into the active environment. The subprocess half always runs through the
-shared vector_runner fixture (a binary or a container, no mocks).
-
-Every case's message is a JSON object string, matching `execute_vrl`'s own
-rule: a string starting with `{` is parsed and its fields become the
-event's top-level fields, not wrapped under `.message`. `vector test`'s
-`raw` input type has no such auto-detection - it always wraps the string
-under `.message` regardless of content - so the fixture uses `log_fields`
-(the already-parsed dict) to put the same top-level fields in front of
-both execution paths.
+A message that is a JSON object is parsed into the event's fields by
+`execute_vrl`, where `vector test`'s `raw` input wraps it under `.message`, so
+each case hands Vector the parsed fields through `log_fields`. The whole module
+skips without the compiled extension.
 """
 
 import json
@@ -28,96 +18,61 @@ pytestmark = pytest.mark.integration
 
 require_bindings()
 
-from vector_vrl import _bindings as vector_bindings  # noqa: E402
-
-
-def _run_vector_unit_tests(
-    vector_runner, tmp_path: Path, vrl_source: str, cases: list[tuple[str, str, str]]
-) -> int:
-    """Run one `vector test` per (name, message, condition) case and return the pass count."""
-    passed = 0
-    for name, message, condition in cases:
-        config = {
-            "transforms": {
-                "under_test": {"type": "remap", "inputs": [], "source": vrl_source}
-            },
-            "tests": [
-                {
-                    "name": name,
-                    "input": {
-                        "insert_at": "under_test",
-                        "type": "log",
-                        "log_fields": json.loads(message),
-                    },
-                    "outputs": [
-                        {
-                            "extract_from": "under_test",
-                            "conditions": [{"type": "vrl", "source": condition}],
-                        }
-                    ],
-                }
-            ],
-        }
-        config_path = tmp_path / f"{name}.yaml"
-        config_path.write_text(
-            yaml.dump(config, default_flow_style=False), encoding="utf-8"
-        )
-        result = vector_runner(["test", str(config_path)], tmp_path)
-        if result.returncode == 0:
-            passed += 1
-    return passed
+from vector_vrl import execute_vrl  # noqa: E402
 
 
 @pytest.mark.parametrize(
-    ("vrl_code", "cases"),
+    ("vrl", "cases"),
     [
         pytest.param(
             ".level = upcase!(.level)\n.processed = true",
             [
-                (
-                    "upcase_info",
-                    '{"level": "info", "message": "test"}',
-                    ".processed == true",
-                ),
-                (
-                    "upcase_error",
-                    '{"level": "error", "message": "error"}',
-                    ".processed == true",
-                ),
+                ({"level": "info"}, {"level": "INFO", "processed": True}),
+                ({"level": "error"}, {"level": "ERROR", "processed": True}),
             ],
             id="basic_transform",
         ),
         pytest.param(
             ".user_id = to_int(.user) ?? 0",
             [
-                (
-                    "user_123",
-                    '{"user": "123"}',
-                    "is_integer(.user_id) && .user_id == 123",
-                ),
-                (
-                    "user_456",
-                    '{"user": "456"}',
-                    "is_integer(.user_id) && .user_id == 456",
-                ),
+                ({"user": "123"}, {"user": "123", "user_id": 123}),
+                ({"user": "x"}, {"user": "x", "user_id": 0}),
             ],
             id="field_operations",
         ),
     ],
 )
-def test_native_execution_matches_subprocess_count(
-    vector_runner, tmp_path, vrl_code, cases
-):
-    """Native execute_vrl() processes the same number of events as `vector test` passes."""
-    memory_results = vector_bindings.execute_vrl(
-        vrl_code, [message for _, message, _ in cases]
-    )
-    subprocess_pass_count = _run_vector_unit_tests(
-        vector_runner, tmp_path, vrl_code, cases
-    )
+def test_in_process_and_vector_give_the_same_event(vector_runner, tmp_path, vrl, cases):
+    results = execute_vrl(vrl, [json.dumps(event) for event, _ in cases])
 
-    assert all(result.ok for result in memory_results)
+    assert [result.events for result in results] == [[out] for _, out in cases]
+    for index, (event, out) in enumerate(cases):
+        config = {
+            "transforms": {"t": {"type": "remap", "inputs": [], "source": vrl}},
+            "tests": [
+                {
+                    "name": f"case_{index}",
+                    "input": {"insert_at": "t", "type": "log", "log_fields": event},
+                    "outputs": [
+                        {
+                            "extract_from": "t",
+                            "conditions": [
+                                {
+                                    "type": "vrl",
+                                    "source": " && ".join(
+                                        f".{key} == {json.dumps(value)}"
+                                        for key, value in out.items()
+                                    ),
+                                }
+                            ],
+                        }
+                    ],
+                }
+            ],
+        }
+        config_path = tmp_path / f"case_{index}.yaml"
+        config_path.write_text(yaml.dump(config), encoding="utf-8")
 
-    assert len(memory_results) == subprocess_pass_count == len(cases), (
-        f"in-memory processed {len(memory_results)}, subprocess passed {subprocess_pass_count}/{len(cases)}"
-    )
+        ran = vector_runner(["test", str(config_path)], Path(tmp_path))
+
+        assert ran.returncode == 0, f"case_{index}:\n{ran.stdout}\n{ran.stderr}"

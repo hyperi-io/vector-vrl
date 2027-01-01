@@ -86,7 +86,6 @@ def demo_detailed_performance_assessment():
         print(f"   THG Score: {assessment['thg_score']}")
         print(f"   Performance Grade: {assessment['performance_grade']}")
         print(f"   Throughput: {assessment['events_per_second']:.1f} eps")
-        print(f"   Latency P95: {assessment['latency_p95_ms']:.1f} ms")
         print(f"   Error Rate: {assessment['error_rate_percent']:.1f}%")
 
         print("\nRecommendations:")

@@ -17,11 +17,6 @@ class THGMetrics:
 
     events_per_second: float
     bytes_per_second: float
-    latency_p50: float
-    latency_p95: float
-    latency_p99: float
-    memory_usage_mb: float
-    cpu_usage_percent: float
     total_events_processed: int
     total_bytes_processed: int
     processing_time_seconds: float
@@ -90,7 +85,7 @@ class THGPerformanceAssessor:
             return THGResult(
                 pattern_name=pattern_name,
                 vrl_code=vrl_code,
-                metrics=THGMetrics(0, 0, 0, 0, 0, 0, 0, 0, 0, processing_time, 100.0),
+                metrics=THGMetrics(0, 0, 0, 0, processing_time, 100.0),
                 thg_score=0.0,
                 performance_grade="F",
                 recommendations=[f"Vector run failed: {error_msg}"],
@@ -102,22 +97,8 @@ class THGPerformanceAssessor:
         events_per_second = total_events / processing_time if processing_time > 0 else 0
         bytes_per_second = total_bytes / processing_time if processing_time > 0 else 0
 
-        # Calculate latencies (estimate based on batch processing)
-        estimated_latency = (
-            (processing_time / total_events) * 1000 if total_events > 0 else 0
-        )  # ms
-        latency_p50 = estimated_latency
-        latency_p95 = estimated_latency * 1.5  # Conservative estimate
-        latency_p99 = estimated_latency * 2.0  # Conservative estimate
-
-        # Estimate resource usage (basic approximation)
-        memory_usage = min(100, total_bytes / (1024 * 1024) * 0.1)  # Rough estimate
-        cpu_usage = min(
-            100, events_per_second / 10
-        )  # Rough estimate based on throughput
-
         # Error rate calculation
-        successful_events = len([r for r in results if r])
+        successful_events = len(results)
         error_rate = (
             ((total_events - successful_events) / total_events) * 100
             if total_events > 0
@@ -127,11 +108,6 @@ class THGPerformanceAssessor:
         metrics = THGMetrics(
             events_per_second=events_per_second,
             bytes_per_second=bytes_per_second,
-            latency_p50=latency_p50,
-            latency_p95=latency_p95,
-            latency_p99=latency_p99,
-            memory_usage_mb=memory_usage,
-            cpu_usage_percent=cpu_usage,
             total_events_processed=successful_events,
             total_bytes_processed=total_bytes,
             processing_time_seconds=processing_time,
@@ -164,20 +140,23 @@ class THGPerformanceAssessor:
 
         Weighs throughput, latency, and reliability
         """
+        eps = metrics.events_per_second
         # Throughput score (0-800 points)
-        throughput_score = min(800, metrics.events_per_second * 0.8)
+        throughput_score = min(800, eps * 0.8)
 
-        # Latency score (0-100 points, lower is better)
-        latency_penalty = min(100, metrics.latency_p95 / 10)
-        latency_score = max(0, 100 - latency_penalty)
+        # Latency score (0-100 points), from 1.5 times the mean milliseconds per event.
+        latency_ms = 1500 / eps if eps > 0 else 0
+        latency_score = max(0, 100 - min(100, latency_ms / 10))
 
         # Reliability score (0-100 points)
         reliability_score = max(0, 100 - metrics.error_rate_percent)
 
-        # Resource efficiency score (0-100 points)
-        memory_penalty = min(50, metrics.memory_usage_mb / 10)
-        cpu_penalty = min(50, metrics.cpu_usage_percent / 2)
-        efficiency_score = max(0, 100 - memory_penalty - cpu_penalty)
+        # Efficiency score (0-100 points). No memory or CPU is measured, so input
+        # size and throughput stand in for them.
+        input_mb = metrics.total_bytes_processed / (1024 * 1024)
+        size_penalty = min(100, input_mb * 0.1) / 10
+        rate_penalty = min(100, eps / 10) / 2
+        efficiency_score = max(0, 100 - size_penalty - rate_penalty)
 
         total_score = (
             throughput_score + latency_score + reliability_score + efficiency_score
@@ -207,11 +186,6 @@ class THGPerformanceAssessor:
                 "High error rate - review VRL null handling and error cases"
             )
 
-        if metrics.latency_p95 > 100:
-            recommendations.append(
-                "High latency - optimize VRL for sequential processing"
-            )
-
         if "split(" in vrl_code and vrl_code.count("split(") > 3:
             recommendations.append(
                 "Multiple splits detected - consider parse_key_value() or parse_json()"
@@ -220,11 +194,6 @@ class THGPerformanceAssessor:
         if "to_string(" in vrl_code and vrl_code.count("to_string(") > 5:
             recommendations.append(
                 "Excessive string conversions - cache converted values"
-            )
-
-        if metrics.memory_usage_mb > 50:
-            recommendations.append(
-                "High memory usage - review intermediate variable creation"
             )
 
         if not recommendations:
@@ -327,23 +296,3 @@ def quick_thg_assessment(
         f"Quick THG: {result.thg_score:.1f} ({result.performance_grade}) - {result.metrics.events_per_second:.1f} eps"
     )
     return result.thg_score
-
-
-if __name__ == "__main__":
-    # Example usage
-    sample_vrl = """
-    message_str = to_string(.message) ?? ""
-    parsed, err = parse_json(message_str)
-    if err == null {
-        .timestamp = parsed.timestamp
-        .level = parsed.level
-    }
-    """
-
-    sample_logs = [
-        '{"timestamp": "2023-01-01T12:00:00Z", "level": "INFO", "message": "Test log"}',
-        '{"timestamp": "2023-01-01T12:00:01Z", "level": "ERROR", "message": "Error occurred"}',
-    ]
-
-    score = quick_thg_assessment(sample_vrl, sample_logs, "json_parser")
-    print(f"Final THG Score: {score}")

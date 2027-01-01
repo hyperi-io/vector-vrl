@@ -10,8 +10,6 @@ exclusion list rots into a claim nobody has tested. The expectation table is
 tests/data/vector_vrl_functions.tsv.
 """
 
-from __future__ import annotations
-
 from pathlib import Path
 
 import pytest

@@ -6,6 +6,10 @@ requires-python = ">=3.14"
 exclude-newer = "0001-01-01T00:00:00Z" # This has no effect and is included for backwards compatibility when using relative exclude-newer values.
 exclude-newer-span = "P7D"
 
+[options.exclude-newer-package]
+hyperi-ci = false
+scalo = false
+
 [[package]]
 name = "annotated-doc"
 version = "0.0.5"
@@ -757,7 +761,6 @@ name = "vector-vrl-build-system"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
-    { name = "pyyaml" },
     { name = "scalo", extra = ["http"] },
 ]
 
@@ -770,10 +773,7 @@ dev = [
 ]
 
 [package.metadata]
-requires-dist = [
-    { name = "pyyaml", specifier = ">=6.0.3" },
-    { name = "scalo", extras = ["http"], specifier = ">=2.31.10" },
-]
+requires-dist = [{ name = "scalo", extras = ["http"], specifier = ">=2.31.10" }]
 
 [package.metadata.requires-dev]
 dev = [

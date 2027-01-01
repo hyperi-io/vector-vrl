@@ -103,7 +103,6 @@ class TestFileFormats:
         assert validate_config(str(cfg)).ok
 
     def test_yaml_config(self, tmp_path: Path):
-        pytest.importorskip("yaml", reason="needs the vector-vrl[yaml] extra")
         cfg = tmp_path / "vector.yaml"
         cfg.write_text(
             "transforms:\n"

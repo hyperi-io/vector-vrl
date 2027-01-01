@@ -25,7 +25,9 @@ test: test-rust test-python
 test-rust:
 	cd vector-bindings && $(HYPERCI) run test -C .
 
+# `uv run` keeps the built extension when only Rust source changes, so rebuild it first.
 test-python:
+	cd vector-vrl && uv sync --all-extras --reinstall-package vector-vrl
 	cd vector-vrl && $(HYPERCI) run test -C .
 	cd build && $(HYPERCI) run test -C .
 
